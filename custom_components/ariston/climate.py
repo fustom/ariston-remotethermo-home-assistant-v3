@@ -152,7 +152,7 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         """Match desiredRoomTemp against comfort and reduced setpoints
 
         Returns None when there is no unique match: desiredRoomTemp missing,
-        both setpoints equal, or the cache is tale right after a write.
+        both setpoints equal, or the cache is stale right after a write.
         """
         desired = self._get_bsb_desired_temp()
         if desired is None:
