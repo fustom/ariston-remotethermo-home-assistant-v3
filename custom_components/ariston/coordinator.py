@@ -88,6 +88,7 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
 
         self.device = device
         self.rated_power_w: int | None = None
+        self.update_sequence = 0  # Increment before each poll starts.
         self._in_first_refresh = False
 
     async def async_config_entry_first_refresh(self) -> None:
@@ -100,6 +101,7 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> Any:
         """Report Ariston rate limits and HTTP server errors as failed updates."""
+        self.update_sequence += 1
         try:
             return await super()._async_update_data()
         except ConnectionException as error:
