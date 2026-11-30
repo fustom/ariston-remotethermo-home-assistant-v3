@@ -17,6 +17,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .const import ARISTON_CLIMATE_TYPES, DOMAIN, AristonClimateEntityDescription
 from .coordinator import DeviceDataUpdateCoordinator
@@ -36,6 +37,11 @@ BSB_PRESET_ZONE_MODES: dict[str, BsbZoneMode] = {
 }
 BSB_ZONE_MODE_PRESETS: dict[BsbZoneMode, str] = {
     mode: preset for preset, mode in BSB_PRESET_ZONE_MODES.items()
+}
+BSB_HVAC_ZONE_MODES: dict[HVACMode, BsbZoneMode] = {
+    HVACMode.OFF: BsbZoneMode.OFF,
+    HVACMode.AUTO: BsbZoneMode.TIME_PROGRAM,
+    HVACMode.HEAT: BsbZoneMode.MANUAL,
 }
 BSB_MANUAL_MODES = (BsbZoneMode.MANUAL, BsbZoneMode.MANUAL_NIGHT)
 
@@ -108,22 +114,48 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         # Only valid until fresh coordinator data arrives:
         self._bsb_pending_setpoint: str | None = None  # setpoint chosen by the last write
         self._bsb_pending_target: float | None = None  # value shown after the last write
-        self._bsb_mode_changed: bool = False           # zone mode written, desiredRoomTemp stale
+        self._bsb_pending_mode: BsbZoneMode | None = None
+        self._bsb_mode_change_update_sequence = 0
+        self._bsb_setpoint_revision = 0
 
     def _clear_bsb_pending(self) -> None:
         """Forget everything that was only valid until fresh data arrives."""
         self._bsb_pending_setpoint = None
         self._bsb_pending_target = None
-        self._bsb_mode_changed = False
+        self._bsb_pending_mode = None
+
+    async def _async_set_bsb_zone_mode(self, mode: BsbZoneMode) -> None:
+        """Set the mode and keep it until a new poll starts and succeeds."""
+        await self.device.async_set_zone_mode(mode, self.zone)
+        self._clear_bsb_pending()
+        self._bsb_pending_mode = mode
+        self._bsb_mode_change_update_sequence = self.coordinator.update_sequence
+        self._bsb_setpoint_revision += 1
+
+    def _bsb_has_fresh_zone_data(self) -> bool:
+        """Check that the latest poll succeeded and started after any mode write."""
+        return self.coordinator.last_update_success and (
+            self._bsb_pending_mode is None
+            or self.coordinator.update_sequence > self._bsb_mode_change_update_sequence
+        )
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Fresh data arrived - drop optimistic state."""
-        self._clear_bsb_pending()
+        """Drop optimistic state after a successful refresh."""
+        if self._bsb_has_fresh_zone_data():
+            previous_setpoint = self._bsb_last_setpoint
+            self._clear_bsb_pending()
+            if (
+                not self.device.plant_mode_supported
+                and self._get_bsb_active_setpoint() != previous_setpoint
+            ):
+                self._bsb_setpoint_revision += 1
         super()._handle_coordinator_update()
 
     def _get_bsb_zone_mode(self) -> BsbZoneMode:
-        """Return the BSB zone mode; UNDEFINED for unknown API values."""
+        """Return the pending or reported BSB mode, or UNDEFINED for unknown values."""
+        if self._bsb_pending_mode is not None:
+            return self._bsb_pending_mode
         try:
             return self.device.get_zone_mode(self.zone)
         except ValueError:
@@ -211,25 +243,14 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         )
         return _normalize_temp(getter(self.zone))
 
-    async def _async_refresh_stale_bsb_zone(self) -> None:
-        """Fetch fresh zone data before routing a write in Automatic.
-
-        After a zone mode change, desiredRoomTemp still reflects the previous
-        mode until the next refresh, so it cannot tell comfort from reduced.
-        Manual modes and Protection don't need it: their setpoint is explicit.
-        """
-        if (
-            self.device.plant_mode_supported
-            or not self._bsb_mode_changed
-            or self._get_bsb_zone_mode() is not BsbZoneMode.TIME_PROGRAM
-        ):
-            return
-        await self.coordinator.async_refresh()
-        if self.coordinator.last_update_success:
-            self._clear_bsb_pending()
+    def _bsb_automatic_needs_refresh(self) -> bool:
+        """Check if Automatic still has the previous mode's desired temperature."""
+        return self._bsb_pending_mode is BsbZoneMode.TIME_PROGRAM
 
     def _is_zone_in_manual_mode(self) -> bool:
         """Return True if the zone is in a manual mode; False, for unknown modes."""
+        if self._bsb_pending_mode is not None:
+            return self._bsb_pending_mode in BSB_MANUAL_MODES
         try:
             return self.device.is_zone_in_manual_mode(self.zone)
         except ValueError:  # BSB unknown zone mode value from API
@@ -237,6 +258,8 @@ class AristonThermostat(AristonEntity, ClimateEntity):
 
     def _is_zone_in_time_program_mode(self) -> bool:
         """Return True if zhe zone follows its schedule; False for unknown modes."""
+        if self._bsb_pending_mode is not None:
+            return self._bsb_pending_mode is BsbZoneMode.TIME_PROGRAM
         try:
             return self.device.is_zone_in_time_program_mode(self.zone)
         except ValueError:  # BSB unknown zone mode value from API
@@ -272,6 +295,11 @@ class AristonThermostat(AristonEntity, ClimateEntity):
     @property
     def min_temp(self):
         """Return minimum temperature."""
+        if self._bsb_automatic_needs_refresh():
+            return min(
+                self.device.get_comfort_temp_min(self.zone),
+                self.device.get_reduced_temp_min(self.zone),
+            )
         if self._is_bsb_currently_reduced():
             return self.device.get_reduced_temp_min(self.zone)
         return self.device.get_comfort_temp_min(self.zone)
@@ -279,6 +307,11 @@ class AristonThermostat(AristonEntity, ClimateEntity):
     @property
     def max_temp(self):
         """Return the maximum temperature."""
+        if self._bsb_automatic_needs_refresh():
+            return max(
+                self.device.get_comfort_temp_max(self.zone),
+                self.device.get_reduced_temp_max(self.zone),
+            )
         if self._is_bsb_currently_reduced():
             return self.device.get_reduced_temp_max(self.zone)
         return self.device.get_comfort_temp_max(self.zone)
@@ -308,7 +341,7 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         """
         if self._bsb_pending_target is not None:
             return self._bsb_pending_target
-        if self._bsb_mode_changed and self._get_bsb_zone_mode() in BSB_MANUAL_MODES:
+        if self._bsb_pending_mode in BSB_MANUAL_MODES:
             value = self._get_bsb_setpoint_value(self._get_bsb_active_setpoint())
             if value is not None:
                 return value
@@ -475,16 +508,8 @@ class AristonThermostat(AristonEntity, ClimateEntity):
                 else:
                     await self.device.async_set_zone_mode(ZoneMode.MANUAL, self.zone)
         # Plant mode is not supported (BSB device)
-        elif hvac_mode == HVACMode.OFF:
-            await self.device.async_set_zone_mode(BsbZoneMode.OFF, self.zone)
-        elif hvac_mode == HVACMode.AUTO:
-            await self.device.async_set_zone_mode(BsbZoneMode.TIME_PROGRAM, self.zone)
-        elif hvac_mode == HVACMode.HEAT:
-            await self.device.async_set_zone_mode(BsbZoneMode.MANUAL, self.zone)
-
-        if not self.device.plant_mode_supported:
-            self._clear_bsb_pending()
-            self._bsb_mode_changed = True
+        elif (zone_mode := BSB_HVAC_ZONE_MODES.get(hvac_mode)) is not None:
+            await self._async_set_bsb_zone_mode(zone_mode)
         await async_refresh_after_set(self)
 
     async def async_set_preset_mode(self, preset_mode):
@@ -502,9 +527,7 @@ class AristonThermostat(AristonEntity, ClimateEntity):
                     "Unsupported preset mode %s for %s", preset_mode, self.name
                 )
                 return
-            await self.device.async_set_zone_mode(zone_mode, self.zone)
-            self._clear_bsb_pending()
-            self._bsb_mode_changed = True
+            await self._async_set_bsb_zone_mode(zone_mode)
             await async_refresh_after_set(self)
             return
 
@@ -544,13 +567,27 @@ class AristonThermostat(AristonEntity, ClimateEntity):
             self.name,
         )
 
-        await self._async_refresh_stale_bsb_zone()
+        if self._bsb_automatic_needs_refresh():
+            await self.coordinator.async_refresh()
+            if not self._bsb_has_fresh_zone_data():
+                raise HomeAssistantError("Could not refresh the active Ariston setpoint")
+            self._clear_bsb_pending()
+
+            # Home Assistant checked the combined range before the refresh.
+            min_temp, max_temp = self.min_temp, self.max_temp
+            if not min_temp <= temperature <= max_temp:
+                raise ServiceValidationError(
+                    f"Temperature {temperature} is outside the active Ariston "
+                    f"setpoint range of {min_temp} to {max_temp}"
+                )
+
         setpoint = self._get_bsb_active_setpoint()
+        setpoint_revision = self._bsb_setpoint_revision
         if setpoint == BSB_SETPOINT_REDUCED:
             await self.device.async_set_reduced_temp(temperature, self.zone)
         else:
             await self.device.async_set_comfort_temp(temperature, self.zone)
-        if setpoint is not None:  # BSB only
+        if setpoint is not None and setpoint_revision == self._bsb_setpoint_revision:
             self._bsb_pending_setpoint = setpoint
             self._bsb_pending_target = _normalize_temp(temperature)
         await async_refresh_after_set(self)
