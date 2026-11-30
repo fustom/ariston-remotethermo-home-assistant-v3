@@ -114,7 +114,7 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         """Forget everything that was only valid until fresh data arrives."""
         self._bsb_pending_setpoint = None
         self._bsb_pending_target = None
-        self._bsb_mode_changed = None
+        self._bsb_mode_changed = False
 
     @callback
     def _handle_coordinator_update(self) -> None:
