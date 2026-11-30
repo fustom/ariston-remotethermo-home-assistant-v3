@@ -71,7 +71,11 @@ def daily_bucket_hours(device, consumption_type: ConsumptionType) -> int:
         return 1
     model = (getattr(device, "whe_type", None), getattr(device, "whe_model_type", None))
     if consumption_type == ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY:
-        return 2 if model in ((WheType.Evo2, 4), (WheType.Lydos, 21)) else 1
+        return 2 if model in (
+            (WheType.Evo2, 4),
+            (WheType.Lydos, 21),
+            (WheType.Andris2, 25),
+        ) else 1
     if consumption_type == ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY:
         return 2 if model == (WheType.NuosSplit, 7) else 1
     return 1
