@@ -7,7 +7,7 @@ import pytest
 
 from ariston.bsb_device import AristonBsbDevice
 from ariston.const import BsbZoneMode
-from homeassistant.components.climate import ClimateEntityFeature
+from homeassistant.components.climate import ClimateEntityFeature, HVACMode
 from homeassistant.const import ATTR_TEMPERATURE
 
 from custom_components.ariston.climate import AristonThermostat, _normalize_temp
@@ -57,6 +57,14 @@ def make_entity(coordinator, bsb_device):
 
 def set_mode(device, mode: BsbZoneMode) -> None:
     device.zone_data["mode"] = {"value": mode.value}
+
+def mimic_zone_mode_cache(device) -> None:
+    """Make async_set_zone_mode update the cached mode like the library does."""
+
+    def set_zone_mode(mode, zone):
+        device.zone_data["mode"] = {"value": mode.value}
+
+    device.async_set_zone_mode = AsyncMock(side_effect=set_zone_mode)
 
 
 # --- _normalize_temp() --------------------------------------------------------------
@@ -259,6 +267,84 @@ def test_automatic_follows_schedule_switch(make_entity, bsb_device):
 
     bsb_device.zone_data["desiredRoomTemp"] = COMFORT["value"]  # schedule -> comfort
     assert entity._is_bsb_currently_reduced() is False
+
+
+# --- mode changes: stale data until the next refresh ----------------------------------------
+@pytest.mark.parametrize("via", ["preset", "hvac"])
+async def test_switch_to_automatic_refreshes_before_routing(
+    make_entity, bsb_device, coordinator, via
+):
+    set_mode(bsb_device, BsbZoneMode.MANUAL)
+    entity = make_entity(COMFORT["value"])  # manual Comfort, desired 21
+    mimic_zone_mode_cache(bsb_device)
+
+    def fresh_data():
+        bsb_device.zone_data["desiredRoomTemp"] = REDUCED["value"]  # reduced period
+
+    coordinator.async_refresh = AsyncMock(side_effect=fresh_data)
+
+    with patch.object(entity, "async_write_ha_state"):
+        if via == "preset":
+            await entity.async_set_preset_mode("automatic")
+        else:
+             await entity.async_set_hvac_mode(HVACMode.AUTO)
+        await entity.async_set_temperature(**{ATTR_TEMPERATURE: 17.0})
+
+    coordinator.async_refresh.assert_awaited_once()
+    bsb_device.async_set_reduced_temp.assert_awaited_once_with(17.0, ZONE)
+    bsb_device.async_set_comfort_temp.assert_not_awaited()
+
+
+async def test_switch_to_manual_reduced_drops_pending_comfort_target(
+        make_entity, bsb_device
+):
+    set_mode(bsb_device, BsbZoneMode.MANUAL)
+    entity = make_entity(COMFORT["value"])
+    mimic_zone_mode_cache(bsb_device)
+
+    with patch.object(entity, "async_write_ha_state"):
+        await entity.async_set_temperature(**{ATTR_TEMPERATURE: 22.0})
+        assert entity.native_target_temperature == 22.0
+        await entity.async_set_preset_mode("reduced")  # refresh delayed
+
+    assert entity.max_temp == REDUCED["max"]
+    print(entity._bsb_mode_changed, entity._get_bsb_zone_mode(), entity._get_bsb_active_setpoint())
+    assert entity.native_target_temperature == REDUCED["value"]  # not 22, not stale 21
+
+async def test_manual_temperature_write_does_not_force_refresh(
+        make_entity, bsb_device, coordinator
+):
+    set_mode(bsb_device, BsbZoneMode.MANUAL)
+    entity = make_entity(COMFORT["value"])
+    mimic_zone_mode_cache(bsb_device)
+    coordinator.async_refresh = AsyncMock()
+
+    with patch.object(entity, "async_write_ha_state"):
+        await entity.async_set_preset_mode("reduced")
+        await entity.async_set_temperature(**{ATTR_TEMPERATURE: 17.0})
+
+    coordinator.async_refresh.assert_not_awaited()  # the mode says reduced explicitly
+    bsb_device.async_set_reduced_temp.assert_awaited_once_with(17.0, ZONE)
+
+
+async def test_failed_refresh_keeps_mode_changed_and_retries(
+        make_entity, bsb_device, coordinator
+):
+    set_mode(bsb_device, BsbZoneMode.MANUAL)
+    entity = make_entity(COMFORT["value"])
+    mimic_zone_mode_cache(bsb_device)
+
+    async def failing_refresh():
+        coordinator.last_update_success = False
+
+    coordinator.async_refresh = AsyncMock(side_effect=failing_refresh)
+
+    with patch.object(entity, "async_write_ha_state"):
+        await entity.async_set_preset_mode("automatic")
+        await entity.async_set_temperature(**{ATTR_TEMPERATURE: 17.0})
+        await entity.async_set_temperature(**{ATTR_TEMPERATURE: 16.0})
+
+    assert coordinator.async_refresh.await_count == 2
 
 
 # --- target shows written value until next refresh ------------------------------------------

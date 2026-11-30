@@ -37,6 +37,7 @@ BSB_PRESET_ZONE_MODES: dict[str, BsbZoneMode] = {
 BSB_ZONE_MODE_PRESETS: dict[BsbZoneMode, str] = {
     mode: preset for preset, mode in BSB_PRESET_ZONE_MODES.items()
 }
+BSB_MANUAL_MODES = (BsbZoneMode.MANUAL, BsbZoneMode.MANUAL_NIGHT)
 
 BSB_DESIRED_ROOM_TEMP = "desiredRoomTemp"
 
@@ -210,6 +211,23 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         )
         return _normalize_temp(getter(self.zone))
 
+    async def _async_refresh_stale_bsb_zone(self) -> None:
+        """Fetch fresh zone data before routing a write in Automatic.
+
+        After a zone mode change, desiredRoomTemp still reflects the previous
+        mode until the next refresh, so it cannot tell comfort from reduced.
+        Manual modes and Protection don't need it: their setpoint is explicit.        
+        """
+        if (
+            self.device.plant_mode_supported
+            or not self._bsb_mode_changed
+            or self._get_bsb_zone_mode() is not BsbZoneMode.TIME_PROGRAM
+        ):
+            return
+        await self.coordinator.async_refresh()
+        if self.coordinator.last_update_success:
+            self._clear_bsb_pending()
+
     @property
     def name(self) -> str:
         """Return the name of the device."""
@@ -267,25 +285,25 @@ class AristonThermostat(AristonEntity, ClimateEntity):
     def native_target_temperature(self) -> float:
         """Return the target temperature for the device.
 
-        For BSB devices, use the normalized desiredRoomTemp as the source of
-        truth. If it is missing or invalid, fall back to the value of the 
-        active setpoint, then to the library's target temp.
+        For BSB devices:
+        - right after a temperature write, show the written value;
+        - right after a switch to a manual mode, show that mode's setpoint
+          (desiredRoomTemp still belongs to the previous mode);
+        - otherwise use the normalized desiredRoomTemp, falling back to the
+          active setpoint's value, then to the library's target temp.
         """
         if self._bsb_pending_target is not None:
             return self._bsb_pending_target
+        if self._bsb_mode_changed and self._get_bsb_zone_mode() in BSB_MANUAL_MODES:
+            value = self._get_bsb_setpoint_value(self._get_bsb_active_setpoint())
+            if value is not None:
+                return value
         desired = self._get_bsb_desired_temp()
         if desired is not None:
             return desired
-        setpoint = self._get_bsb_active_setpoint()
-        if setpoint is not None:
-            getter = (
-                self.device.get_zone_ch_red_temp
-                if setpoint == BSB_SETPOINT_REDUCED
-                else self.device.get_zone_ch_comf_temp
-            )
-            value = _normalize_temp(getter(self.zone))
-            if value is not None:
-                return value
+        value = self._get_bsb_setpoint_value(self._get_bsb_active_setpoint())
+        if value is not None:
+            return value
         return self.device.get_target_temp_value(self.zone)
 
     # Backward compatibility with Home Assistant < 2026.11, which only reads
@@ -450,6 +468,9 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         elif hvac_mode == HVACMode.HEAT:
             await self.device.async_set_zone_mode(BsbZoneMode.MANUAL, self.zone)
 
+        if not self.device.plant_mode_supported:
+            self._clear_bsb_pending()
+            self._bsb_mode_changed = True
         await async_refresh_after_set(self)
 
     async def async_set_preset_mode(self, preset_mode):
@@ -468,6 +489,8 @@ class AristonThermostat(AristonEntity, ClimateEntity):
                 )
                 return
             await self.device.async_set_zone_mode(zone_mode, self.zone)
+            self._clear_bsb_pending()
+            self._bsb_mode_changed = True
             await async_refresh_after_set(self)
             return
 
@@ -507,6 +530,7 @@ class AristonThermostat(AristonEntity, ClimateEntity):
             self.name,
         )
 
+        await self._async_refresh_stale_bsb_zone()
         setpoint = self._get_bsb_active_setpoint()
         if setpoint == BSB_SETPOINT_REDUCED:
             await self.device.async_set_reduced_temp(temperature, self.zone)
