@@ -7,7 +7,7 @@ import pytest
 
 from ariston.bsb_device import AristonBsbDevice
 from ariston.const import BsbZoneMode
-from homeassistant.components.climate import ClimateEntityFeature, HVACMode
+from homeassistant.components.climate import ClimateEntityFeature, HVACAction, HVACMode
 from homeassistant.const import ATTR_TEMPERATURE
 
 from custom_components.ariston.climate import AristonThermostat, _normalize_temp
@@ -53,6 +53,21 @@ def make_entity(coordinator, bsb_device):
         return AristonThermostat(ZONE, coordinator, ARISTON_CLIMATE_TYPES[0])
 
     return _make
+
+
+@pytest.fixture
+def bsb_hvac_device(bsb_device):
+    """Add the library's real zone-mode checks and plant state for hvac tests."""
+    bsb_device.is_zone_in_manual_mode = MethodType(
+        AristonBsbDevice.is_zone_in_manual_mode, bsb_device
+    )
+    bsb_device.is_zone_in_time_program_mode = MethodType(
+        AristonBsbDevice.is_zone_in_time_program_mode, bsb_device
+    )
+    bsb_device.is_plant_in_heat_mode = True
+    bsb_device.is_plant_in_cool_mode = False
+    bsb_device.is_flame_on_value = True
+    return bsb_device
 
 
 def set_mode(device, mode: BsbZoneMode) -> None:
@@ -364,6 +379,30 @@ async def test_pending_target_not_used_for_plant_devices(make_entity, bsb_device
     with patch.object(entity, "async_write_ha_state"):
         await entity.async_set_temperature(**{ATTR_TEMPERATURE: 22.0})
     assert entity.native_target_temperature == COMFORT["value"]
+
+
+# --- hvac mode ------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+        ("mode", "expected"),
+        [
+            (BsbZoneMode.MANUAL, HVACMode.HEAT),
+            (BsbZoneMode.MANUAL_NIGHT, HVACMode.HEAT),
+            (BsbZoneMode.TIME_PROGRAM, HVACMode.AUTO),
+            (BsbZoneMode.OFF, HVACMode.OFF),
+        ]
+)
+def test_bsb_hvac_mode(make_entity, bsb_hvac_device, mode, expected):
+    set_mode(bsb_hvac_device, mode)
+    assert make_entity().hvac_mode == expected
+
+
+def test_unknown_zone_mode_reports_off(make_entity, bsb_hvac_device):
+    bsb_hvac_device.zone_data["mode"] = {"value": 4}  # Library get_zone_mode_raises
+    entity = make_entity()
+
+    assert entity.hvac_mode == HVACMode.OFF
+    assert entity.hvac_action == HVACAction.OFF
+    assert entity.preset_mode is None
 
 
 # --- BSB presets ----------------------------------------------------------------------------

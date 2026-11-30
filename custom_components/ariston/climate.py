@@ -228,6 +228,20 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         if self.coordinator.last_update_success:
             self._clear_bsb_pending()
 
+    def _is_zone_in_manual_mode(self) -> bool:
+        """Return True if the zone is in a manual mode; False, for unknown modes."""
+        try:
+            return self.device.is_zone_in_manual_mode(self.zone)
+        except ValueError:  # BSB unknown zone mode value from API
+            return False
+
+    def _is_zone_in_time_program_mode(self) -> bool:
+        """Return True if zhe zone follows its schedule; False for unknown modes."""
+        try:
+            return self.device.is_zone_in_time_program_mode(self.zone)
+        except ValueError:  # BSB unknown zone mode value from API
+            return False
+
     @property
     def name(self) -> str:
         """Return the name of the device."""
@@ -342,14 +356,14 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         curr_hvac_mode = HVACMode.OFF
 
         if self.device.is_plant_in_heat_mode:
-            if self.device.is_zone_in_manual_mode(self.zone):
+            if self._is_zone_in_manual_mode():
                 curr_hvac_mode = HVACMode.HEAT
-            elif self.device.is_zone_in_time_program_mode(self.zone):
+            elif self._is_zone_in_time_program_mode():
                 curr_hvac_mode = HVACMode.AUTO
         if self.device.is_plant_in_cool_mode:
-            if self.device.is_zone_in_manual_mode(self.zone):
+            if self._is_zone_in_manual_mode():
                 curr_hvac_mode = HVACMode.COOL
-            elif self.device.is_zone_in_time_program_mode(self.zone):
+            elif self._is_zone_in_time_program_mode():
                 curr_hvac_mode = HVACMode.AUTO
         return curr_hvac_mode
 
