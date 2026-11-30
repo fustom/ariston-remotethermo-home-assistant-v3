@@ -196,7 +196,7 @@ class AristonBinarySensorEntityDescription(
 ):
     """A class that describes binary sensor entities."""
 
-    get_is_on: Callable[[Any], bool]
+    get_is_on: Callable[[Any], bool | None]
 
 
 @dataclass(kw_only=True, frozen=True)
