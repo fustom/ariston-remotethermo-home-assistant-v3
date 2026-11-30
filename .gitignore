@@ -133,3 +133,4 @@ dmypy.json
 *.log*
 *.yaml
 !custom_components/ariston/*.yaml
+tasks/
