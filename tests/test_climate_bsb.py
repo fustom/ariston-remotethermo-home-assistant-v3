@@ -219,24 +219,37 @@ async def test_protection_mode_writes_comfort(make_entity, bsb_device):
 
 
 # --- automatic mode: temperature matching with last-known fallback --------------------------
-async def test_automatic_consecutive_writes_stay_on_reduced(make_entity, bsb_device):
+@pytest.mark.parametrize(
+        "comfort", [COMFORT["value"], REDUCED["value"]], ids=["different", "equal"]
+)
+async def test_automatic_consecutive_writes_stay_on_reduced(
+        make_entity, bsb_device, comfort
+):
     set_mode(bsb_device, BsbZoneMode.TIME_PROGRAM)
+    entity = make_entity(18.0)
+    assert entity._is_bsb_currently_reduced() is True     # Reduced identified
+    bsb_device.zone_data["chComfTemp"]["value"] = comfort  # "equal": both 18 °C
 
     def update_cache(temp, zone):
         bsb_device.zone_data["chRedTemp"]["value"] = temp
 
     bsb_device.async_set_reduced_temp = AsyncMock(side_effect=update_cache)
-    entity = make_entity(18.0)  # reduced period; desiredRoomTemp stays 18
 
     with patch.object(entity, "async_write_ha_state"):
         await entity.async_set_temperature(**{ATTR_TEMPERATURE: 17.0})
         await entity.async_set_temperature(**{ATTR_TEMPERATURE: 16.0})
 
-    assert [c.args for c in bsb_device.async_set_reduced_temp.await_args_list] == [
-        (17.0, ZONE),
-        (16.0, ZONE),
-    ]
-    bsb_device.async_set_comfort_temp.assert_not_awaited()
+        assert [c.args for c in bsb_device.async_set_reduced_temp.await_args_list] == [
+            (17.0, ZONE),
+            (16.0, ZONE),
+        ]
+        bsb_device.async_set_comfort_temp.assert_not_awaited()
+
+        # Fresh data releases the pin: the schedule switch to comfort.
+        bsb_device.zone_data["chComfTemp"]["value"] = COMFORT["value"]
+        bsb_device.zone_data["desiredRoomTemp"] = COMFORT["value"]
+        entity._handle_coordinator_update()
+    assert entity._is_bsb_currently_reduced() is False
 
 
 def test_automatic_follows_schedule_switch(make_entity, bsb_device):

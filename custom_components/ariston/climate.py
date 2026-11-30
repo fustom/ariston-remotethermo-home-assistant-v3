@@ -104,12 +104,21 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         """Initialize the thermostat."""
         super().__init__(coordinator, description, zone)
         self._bsb_last_setpoint: str = BSB_SETPOINT_COMFORT
-        self._bsb_pending_target: float | None = None
+        # Only valid until fresh coordinator data arrives:
+        self._bsb_pending_setpoint: str | None = None   # setpoint chosen by the last write
+        self._bsb_pending_target: float | None = None  # value shown after the last write
+        self._bsb_mode_changed: bool = False            # zone mode written, desiredRoomTemp stale
+
+    def _clear_bsb_pending(self) -> None:
+        """Forget everything that was only valid until fresh data arrives."""
+        self._bsb_pending_setpoint = None
+        self._bsb_pending_target = None
+        self._bsb_mode_changed = None
 
     @callback
     def _handle_coordinator_update(self) -> None:
         """Fresh data arrived - drop optimistic target."""
-        self._bsb_pending_target = None
+        self._clear_bsb_pending()
         super()._handle_coordinator_update()
 
     def _get_bsb_zone_mode(self) -> BsbZoneMode:
@@ -164,8 +173,10 @@ class AristonThermostat(AristonEntity, ClimateEntity):
 
         Returns None for non-BSB (plant mode) devices.
         Manual modes use the zone mode explicitly. Protection always uses
-        comfort. Automatic (and unknown modes) match desiredRoomTemp and
-        keep the last known setpoint when there is no unique match.
+        comfort. Automatic (and unknown modes) keep the setpoint chosen by
+        the last write until fresh data arrives. Otherwise they match 
+        desiredRoomTemp and keep the last known setpoint when there is no 
+        unique match.
         """
         if self.device.plant_mode_supported:
             return None
@@ -176,6 +187,9 @@ class AristonThermostat(AristonEntity, ClimateEntity):
             setpoint = BSB_SETPOINT_REDUCED
         elif mode is BsbZoneMode.OFF:
             setpoint = BSB_SETPOINT_COMFORT
+        elif self._bsb_pending_setpoint is not None:
+            # Cached data is stale after our own write; keep the selected setpoint
+            setpoint = self._bsb_pending_setpoint
         else:
             setpoint = self._match_bsb_setpoint() or self._bsb_last_setpoint
         self._bsb_last_setpoint = setpoint
@@ -184,6 +198,17 @@ class AristonThermostat(AristonEntity, ClimateEntity):
     def _is_bsb_currently_reduced(self) -> bool:
         """Return True if temperature changes currently target the reduced setpoint."""
         return self._get_bsb_active_setpoint() == BSB_SETPOINT_REDUCED
+
+    def _get_bsb_setpoint_value(self, setpoint: str | None) -> float | None:
+        """Retzrb the normalized cached value of the given setpoint."""
+        if setpoint is None:
+            return None
+        getter = (
+            self.device.get_zone_ch_red_temp
+            if setpoint == BSB_SETPOINT_REDUCED
+            else self.device.get_zone_ch_comf_temp
+        )
+        return _normalize_temp(getter(self.zone))
 
     @property
     def name(self) -> str:
@@ -482,10 +507,12 @@ class AristonThermostat(AristonEntity, ClimateEntity):
             self.name,
         )
 
-        if self._is_bsb_currently_reduced():
+        setpoint = self._get_bsb_active_setpoint()
+        if setpoint == BSB_SETPOINT_REDUCED:
             await self.device.async_set_reduced_temp(temperature, self.zone)
         else:
             await self.device.async_set_comfort_temp(temperature, self.zone)
-        if not self.device.plant_mode_supported:
+        if setpoint is not None:  # BSB only
+            self._bsb_pending_setpoint = setpoint
             self._bsb_pending_target = _normalize_temp(temperature)
         await async_refresh_after_set(self)
