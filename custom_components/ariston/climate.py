@@ -106,9 +106,9 @@ class AristonThermostat(AristonEntity, ClimateEntity):
         super().__init__(coordinator, description, zone)
         self._bsb_last_setpoint: str = BSB_SETPOINT_COMFORT
         # Only valid until fresh coordinator data arrives:
-        self._bsb_pending_setpoint: str | None = None   # setpoint chosen by the last write
+        self._bsb_pending_setpoint: str | None = None  # setpoint chosen by the last write
         self._bsb_pending_target: float | None = None  # value shown after the last write
-        self._bsb_mode_changed: bool = False            # zone mode written, desiredRoomTemp stale
+        self._bsb_mode_changed: bool = False           # zone mode written, desiredRoomTemp stale
 
     def _clear_bsb_pending(self) -> None:
         """Forget everything that was only valid until fresh data arrives."""
@@ -118,7 +118,7 @@ class AristonThermostat(AristonEntity, ClimateEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Fresh data arrived - drop optimistic target."""
+        """Fresh data arrived - drop optimistic state."""
         self._clear_bsb_pending()
         super()._handle_coordinator_update()
 
@@ -216,7 +216,7 @@ class AristonThermostat(AristonEntity, ClimateEntity):
 
         After a zone mode change, desiredRoomTemp still reflects the previous
         mode until the next refresh, so it cannot tell comfort from reduced.
-        Manual modes and Protection don't need it: their setpoint is explicit.        
+        Manual modes and Protection don't need it: their setpoint is explicit.
         """
         if (
             self.device.plant_mode_supported
