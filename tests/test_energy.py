@@ -120,6 +120,32 @@ def test_velis_lydos_sample_across_madrid_midnight():
     assert previous_day_total(device, DHW, now=two_am) == pytest.approx(2.9)
 
 
+def test_velis_andris2_model_25_sample_across_brussels_midnight():
+    """Issue #565 comment 7286529315: the midnight bucket closes yesterday."""
+    brussels = zoneinfo.ZoneInfo("Europe/Brussels")
+    dt_util.set_default_time_zone(brussels)
+    midnight_buckets = [
+        0.0, 0.058, 0.0, 0.08, 0.0, 0.061, 0.358, 0.0, 0.08, 0.08, 0.0, 0.058,
+        0.0, 0.08, 0.0, 0.061, 0.0, 0.238, 0.119, 0.0, 0.4, 0.222, 0.0, 0.077,
+    ]
+    device = _device(_day_sequence(midnight_buckets))
+    device.system_type = SystemType.VELIS
+    device.whe_type = WheType.Andris2
+    device.whe_model_type = 25
+
+    midnight = dt.datetime(2026, 11, 30, 0, 18, 1, tzinfo=brussels)
+    assert period_total(device, DHW, DAY, now=midnight) == 0.0
+    assert previous_day_total(device, DHW, now=midnight) == pytest.approx(1.197)
+
+    evening_buckets = [
+        0.08, 0.0, 0.058, 0.0, 0.08, 0.0, 0.061, 0.0, 0.238, 0.119, 0.0, 0.4,
+        0.222, 0.0, 0.077, 0.0, 0.061, 0.0, 0.08, 0.0, 0.058, 0.0, 0.061, 0.0,
+    ]
+    device.consumptions_sequences = _day_sequence(evening_buckets)
+    evening = dt.datetime(2026, 11, 30, 18, 20, 55, tzinfo=brussels)
+    assert period_total(device, DHW, DAY, now=evening) == pytest.approx(0.26)
+
+
 def test_nuos_heat_pump_sample_across_amsterdam_midnight():
     """Issue #563: completed two-hour buckets roll at midnight and 02:00."""
     amsterdam = zoneinfo.ZoneInfo("Europe/Amsterdam")
