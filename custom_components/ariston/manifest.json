@@ -13,6 +13,6 @@
   "loggers": ["ariston"],
   "requirements": ["ariston==0.19.22"],
   "ssdp": [],
-  "version": "0.20.15",
+  "version": "0.20.16",
   "zeroconf": []
 }
