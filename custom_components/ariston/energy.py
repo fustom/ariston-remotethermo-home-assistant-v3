@@ -67,13 +67,14 @@ def daily_bucket_hours(device, consumption_type: ConsumptionType) -> int:
     """Return the bucket length of a LAST_DAY sequence."""
     if _uses_galevo_two_hour_buckets(device, consumption_type):
         return 2
-    if (
-        consumption_type != ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY
-        or getattr(device, "system_type", None) != SystemType.VELIS
-    ):
+    if getattr(device, "system_type", None) != SystemType.VELIS:
         return 1
     model = (getattr(device, "whe_type", None), getattr(device, "whe_model_type", None))
-    return 2 if model in ((WheType.Evo2, 4), (WheType.Lydos, 21)) else 1
+    if consumption_type == ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY:
+        return 2 if model in ((WheType.Evo2, 4), (WheType.Lydos, 21)) else 1
+    if consumption_type == ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY:
+        return 2 if model == (WheType.NuosSplit, 7) else 1
+    return 1
 
 
 def _uses_galevo_two_hour_buckets(device, consumption_type: ConsumptionType) -> bool:
@@ -377,8 +378,8 @@ def period_total(
     """Sum of bucket values for the given consumption type and period.
 
     For `LAST_DAY`, the 24 rolling buckets usually end with the current
-    hour. For the VELIS DHW total energy and GALEVO gas and electricity
-    sequences confirmed in #552 and #553, the latest bucket is the last
+    hour. For the VELIS and GALEVO sequences confirmed to use two-hour
+    buckets in #552, #553 and #563, the latest bucket is the last
     completed two-hour bucket. In both cases we sum the buckets
     assigned to the day in Home Assistant's configured time zone, where
     `last_reset` is local midnight. History keeps today's older buckets

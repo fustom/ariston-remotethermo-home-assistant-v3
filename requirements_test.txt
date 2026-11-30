@@ -247,9 +247,9 @@ anyio==4.16.0 \
     # via
     #   httpx
     #   httpx2
-ariston==0.19.21 \
-    --hash=sha256:4fee061ca471db193ec556cefc1386c6af9d260548deffb4ad18be3de77cb58a \
-    --hash=sha256:e3a725b23731e2b3e593bd3f403b51c05fe2f2a72e7050c59c67faad996a56e5
+ariston==0.19.22 \
+    --hash=sha256:c143a904d2869133646302b87af89fc5fdda7c08ac85d3c31a6b2ebd8d5da2b0 \
+    --hash=sha256:6e1dd189c024834cb5ad44db7614742ae3cfb74e34fd6de3c42a5080fdaad3b0
     # via -r requirements_test.in
 astral==2.2 \
     --hash=sha256:b9ef70faf32e81a8ba174d21e8f29dc0b53b409ef035f27e0749ddc13cb5982a \

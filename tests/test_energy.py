@@ -120,6 +120,32 @@ def test_velis_lydos_sample_across_madrid_midnight():
     assert previous_day_total(device, DHW, now=two_am) == pytest.approx(2.9)
 
 
+def test_nuos_heat_pump_sample_across_amsterdam_midnight():
+    """Issue #563: completed two-hour buckets roll at midnight and 02:00."""
+    amsterdam = zoneinfo.ZoneInfo("Europe/Amsterdam")
+    dt_util.set_default_time_zone(amsterdam)
+    pump = ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY
+    before_shift = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.288, 0.6, 0.597, 0.6, 0.6, 0.452,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.291, 0.6, 0.594, 0.6, 0.105, 0.0,
+    ]
+    sequence = {"k": pump.value, "p": DAY.value, "v": before_shift}
+    device = _device([sequence])
+    device.system_type = SystemType.VELIS
+    device.whe_type = WheType.NuosSplit
+    device.whe_model_type = 7
+
+    before_midnight = dt.datetime(2026, 11, 27, 23, 55, tzinfo=amsterdam)
+    assert period_total(device, pump, DAY, now=before_midnight) == pytest.approx(2.190)
+
+    after_shift = [*before_shift[1:], 0.0]
+    for hour in (0, 1, 2, 3):
+        sequence["v"] = after_shift.copy() if hour < 2 else [*after_shift[1:], 0.0]
+        now = dt.datetime(2026, 11, 28, hour, 56, tzinfo=amsterdam)
+        assert period_total(device, pump, DAY, now=now) == 0.0
+        assert previous_day_total(device, pump, now=now) == pytest.approx(2.190)
+
+
 @pytest.mark.parametrize(
     ("consumption_type", "buckets", "oldest", "before_shift", "after_shift", "yesterday"),
     [
@@ -240,6 +266,20 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
         (SystemType.VELIS, WheType.Evo, 4, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 5, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 4, ConsumptionType.DOMESTIC_HOT_WATER_ELECTRICITY, 0.3),
+        (
+            SystemType.VELIS,
+            WheType.NuosSplit,
+            7,
+            ConsumptionType.DOMESTIC_HOT_WATER_RESISTOR_ELECTRICITY,
+            0.3,
+        ),
+        (
+            SystemType.VELIS,
+            WheType.LydosHybrid,
+            7,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            0.3,
+        ),
     ],
 )
 def test_two_hour_buckets_apply_only_to_confirmed_model_and_consumption_type(
