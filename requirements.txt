@@ -1,2 +1,2 @@
-ariston==0.19.23
+ariston==0.19.24
 homeassistant>=2026.11.1
