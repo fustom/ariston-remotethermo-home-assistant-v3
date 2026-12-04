@@ -316,6 +316,54 @@ async def test_setup_retry_waits_out_known_block_without_contacting_ariston(hass
     assert ctx.value.retry_after == pytest.approx(900, abs=10)
 
 
+async def test_setup_cooldown_doubles_and_caps_after_repeated_429s(hass, freezer):
+    entry = _entry()
+    session, patches = _pinned_cloud_patches(b"Requests are blocked")
+
+    with patches[0], patches[1]:
+        for cooldown in (60, 120, 240, 480, 900, 900):
+            requests_before = session.requests
+            with pytest.raises(ConfigEntryNotReady) as ctx:
+                await async_setup_entry(hass, entry)
+            assert session.requests > requests_before
+            assert ctx.value.retry_after == cooldown + 2
+
+            freezer.tick(cooldown - 1)
+            requests_before = session.requests
+            with pytest.raises(ConfigEntryNotReady) as ctx:
+                await async_setup_entry(hass, entry)
+            assert session.requests == requests_before
+            assert ctx.value.retry_after == 3
+            freezer.tick(1)
+
+
+async def test_successful_setup_resets_429_cooldown(hass, monkeypatch, freezer):
+    device = _mock_device()
+    device.async_get_features.side_effect = [
+        ConnectionException(429, b"Requests are blocked"),
+        None,
+        ConnectionException(429, b"Requests are blocked"),
+    ]
+    _setup_client(monkeypatch, device)
+    monkeypatch.setattr(
+        hass.config_entries, "async_forward_entry_setups", AsyncMock()
+    )
+    entry = _entry()
+    entry.add_to_hass(hass)
+    entry._async_set_state(hass, ConfigEntryState.SETUP_IN_PROGRESS, None)
+
+    with pytest.raises(ConfigEntryNotReady) as ctx:
+        await async_setup_entry(hass, entry)
+    assert ctx.value.retry_after == 62
+
+    freezer.tick(60)
+    assert await async_setup_entry(hass, entry)
+
+    with pytest.raises(ConfigEntryNotReady) as ctx:
+        await async_setup_entry(hass, entry)
+    assert ctx.value.retry_after == 62
+
+
 async def test_first_refresh_block_is_remembered_for_the_next_setup(hass, monkeypatch):
     device = _mock_device()
     device.async_update_state.side_effect = _RateLimitException(900)

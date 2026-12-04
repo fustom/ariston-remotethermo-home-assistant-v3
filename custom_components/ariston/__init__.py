@@ -70,11 +70,10 @@ SET_ITEM_BY_ID_SCHEMA = vol.Schema(
 )
 
 
-# Per config entry: the account and API URL an Ariston 429 block seen during
-# setup applies to, and when it ends. Kept
-# outside the entry's runtime data so it survives failed setup attempts, which
-# each create a fresh client that knows nothing about the block.
+# Keep the setup block owner, deadline and cooldown across failed setup attempts.
 RATE_LIMIT_UNTIL = f"{DOMAIN}_rate_limit_until"
+RATE_LIMIT_FALLBACK_SECONDS = 60
+RATE_LIMIT_MAX_BACKOFF_SECONDS = 900
 
 
 def _rate_limited(retry_after: float | None) -> ConfigEntryNotReady:
@@ -118,18 +117,24 @@ def _remember_block(
     hass: HomeAssistant,
     entry: ConfigEntry,
     owner: tuple[str, str],
-    retry_after: float | None,
-) -> None:
-    """Remember a known block so the next setup attempt waits it out.
+    retry_after: float,
+) -> float:
+    """Save the setup cooldown and return the time to wait in seconds.
 
     owner is the account and API URL the blocked requests were sent with,
     captured before sending them: the entry may have changed since.
     """
-    if retry_after:
-        hass.data.setdefault(RATE_LIMIT_UNTIL, {})[entry.entry_id] = (
-            owner,
-            time.time() + retry_after,
-        )
+    blocks = hass.data.setdefault(RATE_LIMIT_UNTIL, {})
+    if (block := blocks.get(entry.entry_id)) is not None:
+        previous_owner, _, previous_cooldown = block
+        if previous_owner == owner:
+            retry_after = max(
+                retry_after, min(2 * previous_cooldown, RATE_LIMIT_MAX_BACKOFF_SECONDS)
+            )
+
+    cooldown = retry_after or RATE_LIMIT_FALLBACK_SECONDS
+    blocks[entry.entry_id] = (owner, time.time() + cooldown, cooldown)
+    return cooldown
 
 
 def _remaining_block(hass: HomeAssistant, entry: ConfigEntry) -> float:
@@ -137,7 +142,7 @@ def _remaining_block(hass: HomeAssistant, entry: ConfigEntry) -> float:
     blocks = hass.data.get(RATE_LIMIT_UNTIL, {})
     if (block := blocks.get(entry.entry_id)) is None:
         return 0.0
-    owner, blocked_until = block
+    owner, blocked_until, _ = block
     if owner != _block_owner(entry):
         del blocks[entry.entry_id]  # account or API URL changed
         return 0.0
@@ -269,21 +274,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # from the coordinator or, failing that, from the client's deadline.
         api = getattr(ariston, "api", None)
         if (retry_after := rate_limit_retry_after(error, api)) is not None:
-            retry_after = _reported_delay(error) or retry_after
-            _remember_block(hass, entry, owner, retry_after)
-            # Already padded by the coordinator when it came from there.
-            error.retry_after = retry_after or None
+            reported_delay = _reported_delay(error)
+            retry_after = retry_after or reported_delay or 0.0
+            cooldown = _remember_block(hass, entry, owner, retry_after)
+            # The coordinator already pads its reported delay.
+            error.retry_after = (
+                reported_delay
+                if reported_delay and cooldown == retry_after
+                else pad_block_delay(cooldown)
+            )
         raise
     except Exception as error:
         api = getattr(ariston, "api", None)
         if (retry_after := rate_limit_retry_after(error, api)) is not None:
             # Expected while the cloud blocks the account: no traceback, and
             # let the setup retry wait out the block window.
-            _remember_block(hass, entry, owner, retry_after)
-            raise _rate_limited(retry_after) from error
+            cooldown = _remember_block(hass, entry, owner, retry_after)
+            raise _rate_limited(cooldown) from error
         _LOGGER.exception("")
         raise ConfigEntryNotReady from error
 
+    hass.data.get(RATE_LIMIT_UNTIL, {}).pop(entry.entry_id, None)
     return True
 
 
