@@ -50,6 +50,12 @@ async def rome_time_zone(hass):
     await hass.config.async_set_time_zone("Europe/Rome")
 
 
+@pytest.fixture(autouse=True)
+def hourly_system(ariston_device):
+    """Use a system with hourly buckets: GALEVO total energy uses two-hour ones."""
+    ariston_device.system_type = SystemType.BSB
+
+
 def _midnight(day: int) -> dt.datetime:
     return dt.datetime(2026, 5, day, tzinfo=ROME)
 
@@ -475,6 +481,7 @@ async def _restart(hass, coordinator, ariston_device, entity):
 async def test_galevo_restart_keeps_unchanged_buckets_at_their_original_times(
     hass, coordinator, ariston_device, freezer
 ):
+    ariston_device.system_type = SystemType.GALEVO
     await hass.config.async_set_time_zone("Europe/Bucharest")
     bucharest = zoneinfo.ZoneInfo("Europe/Bucharest")
     consumption_type = ConsumptionType.CENTRAL_HEATING_GAS
@@ -507,6 +514,7 @@ async def test_galevo_restart_keeps_unchanged_buckets_at_their_original_times(
 async def test_galevo_restart_at_midnight_waits_for_the_final_bucket(
     hass, coordinator, ariston_device, freezer
 ):
+    ariston_device.system_type = SystemType.GALEVO
     await hass.config.async_set_time_zone("Europe/Bucharest")
     bucharest = zoneinfo.ZoneInfo("Europe/Bucharest")
     consumption_type = ConsumptionType.CENTRAL_HEATING_GAS
@@ -544,6 +552,7 @@ async def test_galevo_restart_at_midnight_waits_for_the_final_bucket(
     [
         (SystemType.VELIS, DHW, 2),
         (SystemType.GALEVO, ConsumptionType.CENTRAL_HEATING_GAS, 3),
+        (SystemType.GALEVO, ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY, 3),
     ],
 )
 async def test_two_hour_sensor_migrates_hourly_restore_data(
