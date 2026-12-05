@@ -13,6 +13,7 @@ from custom_components.ariston.const import ARISTON_SENSOR_TYPES
 CONSUMPTION_SENSORS_BY_KEY = {
     "Central heating total energy consumption": ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY,
     "Domestic hot water total energy consumption": ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY,
+    "Central cooling total energy consumption": ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
     "Central heating gas consumption": ConsumptionType.CENTRAL_HEATING_GAS,
     "Domestic hot water heating pump electricity consumption": ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
     "Domestic hot water resistor electricity consumption": ConsumptionType.DOMESTIC_HOT_WATER_RESISTOR_ELECTRICITY,
@@ -51,6 +52,11 @@ def test_sensor_native_value_returns_full_period_sum(sensor_key, consumption_typ
     assert value == pytest.approx(1.80), f"{sensor_key} returned {value}, expected 1.80"
     # Pre-fix behavior would have returned 0.45 (last bucket only).
     assert value != pytest.approx(0.45)
+
+
+@pytest.mark.parametrize("sensor_key,consumption_type", list(CONSUMPTION_SENSORS_BY_KEY.items()))
+def test_daily_type_matches_the_summed_sequence(sensor_key, consumption_type):
+    assert _sensor_by_key(sensor_key).daily_consumption_type is consumption_type
 
 
 @pytest.mark.parametrize("sensor_key", list(CONSUMPTION_SENSORS_BY_KEY))

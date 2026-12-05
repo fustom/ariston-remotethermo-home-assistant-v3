@@ -254,6 +254,7 @@ def test_galevo_uses_completed_two_hour_buckets(
     [
         ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY,
         ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY,
+        ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
     ],
 )
 def test_galevo_total_energy_counts_each_two_hour_bucket_once(consumption_type):
@@ -304,17 +305,15 @@ def test_galevo_total_energy_counts_each_two_hour_bucket_once(consumption_type):
 
 
 def test_hourly_buckets_advance_on_equal_snapshots():
-    # No GALEVO cooling sample has been captured yet, so it is still hourly.
-    cooling = ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY
-    device = _device([{"k": cooling.value, "p": DAY.value, "v": [0.1] * 24}])
-    device.system_type = SystemType.GALEVO
+    device = _device(_day_sequence([0.1] * 24))
+    device.system_type = SystemType.BSB
     now = dt.datetime(2026, 11, 26, 9, 18, tzinfo=ROME)
-    assert period_total(device, cooling, DAY, now=now) == pytest.approx(1.0)
+    assert period_total(device, DHW, DAY, now=now) == pytest.approx(1.0)
 
-    device.consumptions_sequences = [{"k": cooling.value, "p": DAY.value, "v": [0.1] * 24}]
-    assert period_total(
-        device, cooling, DAY, now=now + dt.timedelta(hours=1)
-    ) == pytest.approx(1.1)
+    device.consumptions_sequences = _day_sequence([0.1] * 24)
+    assert period_total(device, DHW, DAY, now=now + dt.timedelta(hours=1)) == pytest.approx(
+        1.1
+    )
 
 
 @pytest.mark.parametrize(
@@ -345,6 +344,13 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
     [
         (SystemType.VELIS, WheType.Evo2, 4, DHW, 0.1),
         (SystemType.BSB, WheType.Evo2, 4, DHW, 0.3),
+        (
+            SystemType.GALEVO,
+            WheType.Evo2,
+            4,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            0.3,
+        ),
         (SystemType.VELIS, WheType.Evo, 4, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 5, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 4, ConsumptionType.DOMESTIC_HOT_WATER_ELECTRICITY, 0.3),

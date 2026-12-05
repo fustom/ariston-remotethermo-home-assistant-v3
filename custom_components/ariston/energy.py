@@ -58,6 +58,7 @@ _HOUR = dt.timedelta(hours=1)
 _GALEVO_TWO_HOUR_TYPES = {
     ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY,
     ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY,
+    ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
     ConsumptionType.CENTRAL_HEATING_GAS,
     ConsumptionType.DOMESTIC_HOT_WATER_GAS,
     ConsumptionType.CENTRAL_HEATING_ELECTRICITY,
@@ -384,9 +385,9 @@ def period_total(
     """Sum of bucket values for the given consumption type and period.
 
     For `LAST_DAY`, the 24 rolling buckets usually end with the current
-    hour. For the VELIS and GALEVO sequences confirmed to use two-hour
-    buckets in #552, #553 and #563, the latest bucket is the last
-    completed two-hour bucket. In both cases we sum the buckets
+    hour. For the VELIS and GALEVO sequences with two-hour buckets (see
+    `daily_bucket_hours`), the latest bucket is the last completed
+    two-hour bucket. In both cases we sum the buckets
     assigned to the day in Home Assistant's configured time zone, where
     `last_reset` is local midnight. History keeps today's older buckets
     after they leave the cloud's window on a DST fall-back day.

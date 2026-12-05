@@ -62,7 +62,7 @@ Open the **Ariston** integration in **Settings → Devices & services** and sele
 
 ## Energy monitoring
 
-- **Consumption (kWh).** Devices with metering can report daily energy use for space heating or hot water, with separate electricity and gas totals where available. Daily totals use the Home Assistant time zone and reset at local midnight. Supported GALEVO systems can also report last month's consumption.
+- **Consumption (kWh).** Devices with metering can report daily energy use for space heating or hot water, with separate electricity and gas totals where available. GALEVO heat pumps can also report daily energy use for cooling. Daily totals use the Home Assistant time zone and reset at local midnight. Supported GALEVO systems can also report last month's consumption.
 - **Estimated instantaneous power (W).** On Velis Evo, Evo2, Lux, Lydos, and Andris 2, set **Device rated power (W)** to the value on the device label. The sensor reports that value while the heater is heating and 0 W while it is idle. If the rating or heating state is unknown, the sensor reports **Unknown**.
 
 To track electricity use in the Energy dashboard, select an available electricity consumption sensor for the device. If you only have a power sensor, Home Assistant can calculate an energy estimate from it. See [Home Assistant's guide to tracking individual devices](https://www.home-assistant.io/docs/energy/individual-devices/).

@@ -34,6 +34,7 @@ from ariston.lydos_device import AristonLydosDevice
 from ariston.lydos_hybrid_device import AristonLydosHybridDevice
 from homeassistant.components.climate.const import ATTR_CURRENT_TEMPERATURE
 from homeassistant.components.sensor import (
+    ATTR_LAST_RESET,
     ATTR_STATE_CLASS,
     SensorDeviceClass,
     SensorStateClass,
@@ -46,6 +47,7 @@ from homeassistant.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     STATE_UNAVAILABLE,
+    UnitOfEnergy,
     UnitOfTemperature,
 )
 from homeassistant.config_entries import ConfigEntryState
@@ -521,6 +523,88 @@ async def test_galevo_thermostat_recovers_after_menu_http_429(
     assert entry.state is ConfigEntryState.LOADED
     assert thermostat.state == "heat"
     assert thermostat.attributes[ATTR_CURRENT_TEMPERATURE] == 20
+
+
+COOLING_ENERGY_ID = "sensor.test_boiler_ariston_central_cooling_total_energy_consumption"
+
+
+def _mock_galevo(hass, monkeypatch, *, hpmp_sys, cooling_buckets):
+    entry = _entry()
+    api = MagicMock(spec=AristonAPI)
+    api.async_get_features_for_device.return_value = {
+        DeviceFeatures.HAS_METERING: True,
+        DeviceFeatures.ZONES: [],
+    }
+    api.async_get_properties.return_value = {"items": []}
+    api.async_get_menu_items.return_value = []
+    api.async_get_bus_errors.return_value = []
+    api.async_get_consumptions_settings.return_value = {}
+    api.async_get_energy_account.return_value = {}
+    cooling = {
+        "k": ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY.value,
+        "p": ConsumptionTimeInterval.LAST_DAY.value,
+        "v": cooling_buckets,
+    }
+    api.async_get_consumptions_sequences.side_effect = lambda gateway, usages: (
+        [cooling] if "Cooling" in usages else []
+    )
+    device = AristonGalevoDevice(
+        api,
+        {
+            **entry.data[CONF_DEVICE],
+            DeviceAttribute.SYS: SystemType.GALEVO.value,
+            DeviceAttribute.SN: "galevo-1",
+            DeviceAttribute.HPMP_SYS: hpmp_sys,
+        },
+    )
+    _mock_client(
+        monkeypatch,
+        SimpleNamespace(
+            async_connect=AsyncMock(return_value=True),
+            async_hello=AsyncMock(return_value=device),
+        ),
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_galevo_cooling_energy_sensor_sums_todays_two_hour_buckets(
+    hass, enable_custom_integrations, monkeypatch, freezer
+):
+    await hass.config.async_set_time_zone("Europe/Bucharest")
+    freezer.move_to("2026-12-05T12:30:00+02:00")
+    # The last six two-hour buckets cover 00:00-12:00.
+    entry = _mock_galevo(
+        hass,
+        monkeypatch,
+        hpmp_sys=True,
+        cooling_buckets=[1.0] * 18 + [0.25, 0.5, 0.75, 1.0, 1.25, 1.5],
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    sensor = hass.states.get(COOLING_ENERGY_ID)
+    assert sensor.state == "5.25"
+    assert sensor.attributes[ATTR_LAST_RESET] == "2026-12-05T00:00:00+02:00"
+    assert sensor.attributes[ATTR_DEVICE_CLASS] == SensorDeviceClass.ENERGY
+    assert sensor.attributes[ATTR_STATE_CLASS] == SensorStateClass.TOTAL
+    assert sensor.attributes[ATTR_UNIT_OF_MEASUREMENT] == UnitOfEnergy.KILO_WATT_HOUR
+
+
+async def test_galevo_cooling_energy_sensor_needs_hpmp_sys(
+    hass, enable_custom_integrations, monkeypatch
+):
+    """The library only requests cooling for plants that report hpmpSys."""
+    entry = _mock_galevo(
+        hass, monkeypatch, hpmp_sys=False, cooling_buckets=[0.0] * 24
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.data[DOMAIN][entry.unique_id][ENERGY_COORDINATOR].last_update_success
+    assert hass.states.get(COOLING_ENERGY_ID) is None
 
 
 async def test_primary_refresh_failure_still_blocks_setup(hass, monkeypatch, caplog):

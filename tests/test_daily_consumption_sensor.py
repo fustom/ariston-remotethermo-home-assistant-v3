@@ -310,7 +310,7 @@ async def test_setup_uses_daily_class_only_for_daily_sensors(hass, coordinator):
     await async_setup_entry(hass, entry, added.extend)
 
     daily = [e for e in added if isinstance(e, AristonDailyConsumptionSensor)]
-    assert len(daily) == 8
+    assert len(daily) == 9
     assert all(e.entity_description.daily_consumption_type for e in daily)
     assert any(type(e) is AristonSensor for e in added)
 
