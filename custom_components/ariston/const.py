@@ -19,6 +19,7 @@ from ariston.const import (
     EvoOneDeviceProperties,
     MedDeviceSettings,
     MenuItemNames,
+    MeteringSeries,
     NuosSplitHpState,
     NuosSplitProperties,
     SeDeviceSettings,
@@ -55,12 +56,14 @@ except ImportError:
 import datetime as dt
 
 from .energy import period_last_reset, period_total
+from .metering import efficiency_yesterday, produced_yesterday, start_of_yesterday
 
 DOMAIN: Final[str] = "ariston"
 NAME: Final[str] = "Ariston"
 COORDINATOR: Final[str] = "coordinator"
 ENERGY_COORDINATOR: Final[str] = "energy_coordinator"
 ENERGY_SCAN_INTERVAL: Final[str] = "energy_scan_interval"
+METERING_COORDINATOR: Final[str] = "metering_coordinator"
 BUS_ERRORS_COORDINATOR: Final[str] = "bus_errors_coordinator"
 BUS_ERRORS_SCAN_INTERVAL: Final[str] = "bus_errors_scan_interval"
 API_URL_SETTING: Final[str] = "api_url_setting"
@@ -568,6 +571,112 @@ ARISTON_SENSOR_TYPES: list[AristonSensorEntityDescription] = [
         system_types=[SystemType.GALEVO],
     ),
     AristonSensorEntityDescription(
+        key="Energy produced for heating yesterday",
+        name=f"{NAME} energy produced for heating yesterday",
+        icon="mdi:radiator",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_features=[DeviceFeatures.HAS_METERING, DeviceAttribute.HPMP_SYS],
+        coordinator=METERING_COORDINATOR,
+        get_native_value=lambda entity: produced_yesterday(
+            entity.device, MeteringSeries.HEATING
+        ),
+        get_last_reset=lambda entity: start_of_yesterday(),
+        system_types=[SystemType.GALEVO],
+    ),
+    AristonSensorEntityDescription(
+        key="Energy produced for water yesterday",
+        name=f"{NAME} energy produced for water yesterday",
+        icon="mdi:water-boiler",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_features=[
+            DeviceFeatures.HAS_METERING,
+            DeviceAttribute.HPMP_SYS,
+            CustomDeviceFeatures.HAS_DHW,
+        ],
+        coordinator=METERING_COORDINATOR,
+        get_native_value=lambda entity: produced_yesterday(
+            entity.device, MeteringSeries.DHW
+        ),
+        get_last_reset=lambda entity: start_of_yesterday(),
+        system_types=[SystemType.GALEVO],
+    ),
+    AristonSensorEntityDescription(
+        key="Energy produced for cooling yesterday",
+        name=f"{NAME} energy produced for cooling yesterday",
+        icon="mdi:snowflake",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_features=[
+            DeviceFeatures.HAS_METERING,
+            DeviceAttribute.HPMP_SYS,
+            CustomDeviceFeatures.HAS_COOLING,
+        ],
+        coordinator=METERING_COORDINATOR,
+        get_native_value=lambda entity: produced_yesterday(
+            entity.device, MeteringSeries.COOLING
+        ),
+        get_last_reset=lambda entity: start_of_yesterday(),
+        system_types=[SystemType.GALEVO],
+    ),
+    # COP and EER are yesterday's ratios, not current values. They still use
+    # MEASUREMENT: without a state class or a unit, Home Assistant would show
+    # them as a timeline and keep no long-term statistics.
+    AristonSensorEntityDescription(
+        key="COP for heating yesterday",
+        name=f"{NAME} COP for heating yesterday",
+        icon="mdi:gauge",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
+        device_features=[DeviceFeatures.HAS_METERING, DeviceAttribute.HPMP_SYS],
+        coordinator=METERING_COORDINATOR,
+        get_native_value=lambda entity: efficiency_yesterday(
+            entity.device, MeteringSeries.HEATING
+        ),
+        system_types=[SystemType.GALEVO],
+    ),
+    AristonSensorEntityDescription(
+        key="COP for water yesterday",
+        name=f"{NAME} COP for water yesterday",
+        icon="mdi:gauge",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
+        device_features=[
+            DeviceFeatures.HAS_METERING,
+            DeviceAttribute.HPMP_SYS,
+            CustomDeviceFeatures.HAS_DHW,
+        ],
+        coordinator=METERING_COORDINATOR,
+        get_native_value=lambda entity: efficiency_yesterday(
+            entity.device, MeteringSeries.DHW
+        ),
+        system_types=[SystemType.GALEVO],
+    ),
+    AristonSensorEntityDescription(
+        key="EER for cooling yesterday",
+        name=f"{NAME} EER for cooling yesterday",
+        icon="mdi:gauge",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
+        device_features=[
+            DeviceFeatures.HAS_METERING,
+            DeviceAttribute.HPMP_SYS,
+            CustomDeviceFeatures.HAS_COOLING,
+        ],
+        coordinator=METERING_COORDINATOR,
+        get_native_value=lambda entity: efficiency_yesterday(
+            entity.device, MeteringSeries.COOLING
+        ),
+        system_types=[SystemType.GALEVO],
+    ),
+    AristonSensorEntityDescription(
         key="Central heating total energy consumption",
         name=f"{NAME} central heating total energy consumption",
         icon="mdi:cash",
@@ -605,6 +714,27 @@ ARISTON_SENSOR_TYPES: list[AristonSensorEntityDescription] = [
         get_native_value=lambda entity: period_total(
             entity.device,
             ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY,
+            ConsumptionTimeInterval.LAST_DAY,
+        ),
+        get_last_reset=lambda entity: period_last_reset(ConsumptionTimeInterval.LAST_DAY),
+    ),
+    AristonSensorEntityDescription(
+        key="Central cooling total energy consumption",
+        name=f"{NAME} central cooling total energy consumption",
+        icon="mdi:cash",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.TOTAL,
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_features=[
+            DeviceFeatures.HAS_METERING,
+            ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY.name,
+        ],
+        coordinator=ENERGY_COORDINATOR,
+        daily_consumption_type=ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
+        get_native_value=lambda entity: period_total(
+            entity.device,
+            ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
             ConsumptionTimeInterval.LAST_DAY,
         ),
         get_last_reset=lambda entity: period_last_reset(ConsumptionTimeInterval.LAST_DAY),

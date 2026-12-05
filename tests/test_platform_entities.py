@@ -159,6 +159,8 @@ def test_number_exposes_static_limits(coordinator):
 def test_dhw_total_energy_reports_daily_sum_and_reset_time(
     coordinator, ariston_device
 ):
+    # A short reply is summed only for hourly buckets, as on this water heater.
+    ariston_device.system_type = SystemType.VELIS
     ariston_device.consumptions_sequences = [
         {
             "k": ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY.value,

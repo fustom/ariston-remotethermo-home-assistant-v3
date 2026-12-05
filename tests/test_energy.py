@@ -249,9 +249,64 @@ def test_galevo_uses_completed_two_hour_buckets(
     )
 
 
+@pytest.mark.parametrize(
+    "consumption_type",
+    [
+        ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY,
+        ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY,
+        ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
+    ],
+)
+def test_galevo_total_energy_counts_each_two_hour_bucket_once(consumption_type):
+    """A GALEVO heat pump also reports total energy in two-hour buckets.
+
+    Replays two days of hourly polls at hh:53 in Europe/Bucharest. As with
+    the gas and electricity sequences in #553, the cloud returns the 24
+    latest completed two-hour buckets (48 h) on even UTC hours, so `v[]`
+    only advances on every second poll. Read as hourly buckets, each day
+    also counted about half of the day before (79.7 kWh reported for a day
+    whose buckets add up to about 33 kWh).
+    """
+    bucharest = zoneinfo.ZoneInfo("Europe/Bucharest")
+    dt_util.set_default_time_zone(bucharest)
+    sequence = {"k": consumption_type.value, "p": DAY.value}
+    device = _device([sequence])
+    device.system_type = SystemType.GALEVO
+    two_hours = dt.timedelta(hours=2)
+    origin = dt.datetime(2026, 12, 1, tzinfo=UTC)
+
+    def bucket_value(start):
+        # A distinct value per bucket, so counting one twice changes the sum.
+        return round(1 + (start - origin) / two_hours / 100, 3)
+
+    def cloud_reply(now):
+        hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        latest = hour - dt.timedelta(hours=hour.hour % 2) - two_hours
+        return [bucket_value(latest - (23 - i) * two_hours) for i in range(24)], latest
+
+    def day_total(day, latest):
+        start = dt_util.as_utc(dt_util.start_of_local_day(day))
+        starts = (start + i * two_hours for i in range(12))
+        return sum(bucket_value(s) for s in starts if s <= latest)
+
+    poll = dt.datetime(2026, 12, 3, 0, 53, tzinfo=bucharest)
+    while poll <= dt.datetime(2026, 12, 5, 0, 53, tzinfo=bucharest):
+        sequence["v"], latest = cloud_reply(poll)
+        assert period_total(device, consumption_type, DAY, now=poll) == pytest.approx(
+            day_total(poll.date(), latest)
+        ), poll
+        last_poll = poll
+        poll += dt.timedelta(hours=1)
+
+    # The 22:00-24:00 bucket of 4 December arrives after midnight.
+    assert previous_day_total(device, consumption_type, now=last_poll) == pytest.approx(
+        day_total(dt.date(2026, 12, 4), latest)
+    )
+
+
 def test_hourly_buckets_advance_on_equal_snapshots():
     device = _device(_day_sequence([0.1] * 24))
-    device.system_type = SystemType.GALEVO
+    device.system_type = SystemType.BSB
     now = dt.datetime(2026, 11, 26, 9, 18, tzinfo=ROME)
     assert period_total(device, DHW, DAY, now=now) == pytest.approx(1.0)
 
@@ -288,7 +343,14 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
     ("system_type", "whe_type", "model", "consumption_type", "expected"),
     [
         (SystemType.VELIS, WheType.Evo2, 4, DHW, 0.1),
-        (SystemType.GALEVO, WheType.Evo2, 4, DHW, 0.3),
+        (SystemType.BSB, WheType.Evo2, 4, DHW, 0.3),
+        (
+            SystemType.GALEVO,
+            WheType.Evo2,
+            4,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            0.3,
+        ),
         (SystemType.VELIS, WheType.Evo, 4, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 5, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 4, ConsumptionType.DOMESTIC_HOT_WATER_ELECTRICITY, 0.3),

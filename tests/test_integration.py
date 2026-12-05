@@ -1,5 +1,6 @@
 """Tests for config-entry setup, services, and unload handling."""
 
+import asyncio
 from datetime import timedelta
 import logging
 from types import SimpleNamespace
@@ -20,6 +21,9 @@ from ariston.const import (
     LuxPlantMode,
     LydosDeviceProperties,
     LydosPlantMode,
+    MeteringPeriod,
+    MeteringSeries,
+    MeteringTab,
     PlantMode,
     PropertyType,
     SystemType,
@@ -34,6 +38,7 @@ from ariston.lydos_device import AristonLydosDevice
 from ariston.lydos_hybrid_device import AristonLydosHybridDevice
 from homeassistant.components.climate.const import ATTR_CURRENT_TEMPERATURE
 from homeassistant.components.sensor import (
+    ATTR_LAST_RESET,
     ATTR_STATE_CLASS,
     SensorDeviceClass,
     SensorStateClass,
@@ -46,11 +51,14 @@ from homeassistant.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    UnitOfEnergy,
     UnitOfTemperature,
 )
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import METRIC_SYSTEM
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -66,6 +74,7 @@ from custom_components.ariston import (
     async_unload_entry,
 )
 from custom_components.ariston.const import (
+    API_URL_SETTING,
     ARISTON_SENSOR_TYPES,
     BUS_ERRORS_COORDINATOR,
     BUS_ERRORS_SCAN_INTERVAL,
@@ -74,6 +83,7 @@ from custom_components.ariston.const import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     ENERGY_COORDINATOR,
     ENERGY_SCAN_INTERVAL,
+    METERING_COORDINATOR,
 )
 from custom_components.ariston.sensor import AristonSensor
 
@@ -100,16 +110,18 @@ def _mock_client(monkeypatch, client):
     )
 
 
-def _mock_device(*, has_metering=False, system_type=SystemType.BSB):
+def _mock_device(*, has_metering=False, system_type=SystemType.BSB, hpmp_sys=False):
     return SimpleNamespace(
         name="Test boiler",
         gateway="gateway-1",
         has_metering=has_metering,
         system_type=system_type,
+        hpmp_sys=hpmp_sys,
         async_get_features=AsyncMock(),
         async_update_state=AsyncMock(),
         async_get_bus_errors=AsyncMock(),
         async_update_energy=AsyncMock(),
+        async_update_metering=AsyncMock(),
         async_set_item_by_id=AsyncMock(),
         async_set_holiday=AsyncMock(),
     )
@@ -521,6 +533,431 @@ async def test_galevo_thermostat_recovers_after_menu_http_429(
     assert entry.state is ConfigEntryState.LOADED
     assert thermostat.state == "heat"
     assert thermostat.attributes[ATTR_CURRENT_TEMPERATURE] == 20
+
+
+COOLING_ENERGY_ID = "sensor.test_boiler_ariston_central_cooling_total_energy_consumption"
+
+
+def _mock_galevo(
+    hass,
+    monkeypatch,
+    *,
+    hpmp_sys,
+    cooling_buckets=(0.0,) * 24,
+    plant_modes=(),
+    has_boiler=False,
+    **options,
+):
+    """Add a GALEVO plant with metering; return its entry and mocked API."""
+    entry = _entry(**options)
+    api = MagicMock(spec=AristonAPI)
+    api.async_get_features_for_device.return_value = {
+        DeviceFeatures.HAS_METERING: True,
+        DeviceFeatures.HAS_BOILER: has_boiler,
+        DeviceFeatures.ZONES: [],
+    }
+    items = []
+    if plant_modes:
+        items.append(
+            {
+                "id": DeviceProperties.PLANT_MODE,
+                PropertyType.ZONE: 0,
+                PropertyType.VALUE: plant_modes[0].value,
+                PropertyType.OPTIONS: [mode.value for mode in plant_modes],
+                PropertyType.OPT_TEXTS: [mode.name for mode in plant_modes],
+            }
+        )
+    if has_boiler:
+        items += [
+            {
+                "id": DeviceProperties.DHW_TEMP,
+                PropertyType.ZONE: 0,
+                PropertyType.VALUE: 50,
+                PropertyType.MIN: 40,
+                PropertyType.MAX: 60,
+                PropertyType.STEP: 1,
+                PropertyType.DECIMALS: 0,
+                PropertyType.UNIT: "°C",
+            },
+            {
+                "id": DeviceProperties.DHW_MODE,
+                PropertyType.ZONE: 0,
+                PropertyType.VALUE: 0,
+                PropertyType.OPTIONS: [0],
+                PropertyType.OPT_TEXTS: ["Manual"],
+            },
+        ]
+    api.async_get_properties.return_value = {"items": items}
+    api.async_get_menu_items.return_value = []
+    api.async_get_bus_errors.return_value = []
+    api.async_get_consumptions_settings.return_value = {}
+    api.async_get_energy_account.return_value = {}
+    cooling = {
+        "k": ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY.value,
+        "p": ConsumptionTimeInterval.LAST_DAY.value,
+        "v": cooling_buckets,
+    }
+    api.async_get_consumptions_sequences.side_effect = lambda gateway, usages: (
+        [cooling] if "Cooling" in usages else []
+    )
+    api.async_get_metering_data.return_value = {}
+    device = AristonGalevoDevice(
+        api,
+        {
+            **entry.data[CONF_DEVICE],
+            DeviceAttribute.SYS: SystemType.GALEVO.value,
+            DeviceAttribute.SN: "galevo-1",
+            DeviceAttribute.HPMP_SYS: hpmp_sys,
+        },
+    )
+    _mock_client(
+        monkeypatch,
+        SimpleNamespace(
+            async_connect=AsyncMock(return_value=True),
+            async_hello=AsyncMock(return_value=device),
+        ),
+    )
+    entry.add_to_hass(hass)
+    return entry, api
+
+
+async def test_galevo_cooling_energy_sensor_sums_todays_two_hour_buckets(
+    hass, enable_custom_integrations, monkeypatch, freezer
+):
+    await hass.config.async_set_time_zone("Europe/Bucharest")
+    freezer.move_to("2026-12-05T12:30:00+02:00")
+    # The last six two-hour buckets cover 00:00-12:00.
+    entry, _ = _mock_galevo(
+        hass,
+        monkeypatch,
+        hpmp_sys=True,
+        cooling_buckets=[1.0] * 18 + [0.25, 0.5, 0.75, 1.0, 1.25, 1.5],
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    sensor = hass.states.get(COOLING_ENERGY_ID)
+    assert sensor.state == "5.25"
+    assert sensor.attributes[ATTR_LAST_RESET] == "2026-12-05T00:00:00+02:00"
+    assert sensor.attributes[ATTR_DEVICE_CLASS] == SensorDeviceClass.ENERGY
+    assert sensor.attributes[ATTR_STATE_CLASS] == SensorStateClass.TOTAL
+    assert sensor.attributes[ATTR_UNIT_OF_MEASUREMENT] == UnitOfEnergy.KILO_WATT_HOUR
+
+
+async def test_galevo_cooling_energy_sensor_needs_hpmp_sys(
+    hass, enable_custom_integrations, monkeypatch
+):
+    """The library only requests cooling for plants that report hpmpSys."""
+    entry, _ = _mock_galevo(
+        hass, monkeypatch, hpmp_sys=False, cooling_buckets=[0.0] * 24
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.data[DOMAIN][entry.unique_id][ENERGY_COORDINATOR].last_update_success
+    assert hass.states.get(COOLING_ENERGY_ID) is None
+
+
+def _sensor_id(name):
+    return f"sensor.test_boiler_ariston_{name}"
+
+
+def _metering_row(tab, series, period, *values):
+    return {
+        "tab": tab,
+        "series": series,
+        "period": period,
+        "items": [{"x": str(index), "y": value} for index, value in enumerate(values)],
+    }
+
+
+PRODUCED = MeteringTab.PRODUCED_ENERGY
+CONSUMED = MeteringTab.CONSUMED_ELECTRICITY
+
+# Yesterday's two-hour bins in kWh: COP 3.0 for heating, 1.9 for hot water,
+# and no cooling.
+YESTERDAY_BINS = {
+    (PRODUCED, MeteringSeries.HEATING): (9.0, 6.75, 3.0),
+    (CONSUMED, MeteringSeries.HEATING): (2.5, 2.0, 1.75),
+    (PRODUCED, MeteringSeries.DHW): (5.7, 0.0),
+    (CONSUMED, MeteringSeries.DHW): (3.0, 0.0),
+    (PRODUCED, MeteringSeries.COOLING): (0.0, 0.0),
+    (CONSUMED, MeteringSeries.COOLING): (0.0, 0.0),
+}
+
+
+def _metering_data():
+    """Web app metering data, with today's bins and rounded kWh as decoys."""
+    yesterday = [
+        _metering_row(tab, series, MeteringPeriod.PREVIOUS_DAY, *values)
+        for (tab, series), values in YESTERDAY_BINS.items()
+    ]
+    today = _metering_row(
+        PRODUCED, MeteringSeries.HEATING, MeteringPeriod.CURRENT_DAY, 50.0
+    )
+    rounded = _metering_row(
+        PRODUCED, MeteringSeries.HEATING, MeteringPeriod.PREVIOUS_DAY, 99.0
+    )
+    return {
+        "isIntensiveLogsActive": False,
+        "asKwh": {"histogramData": [rounded]},
+        "asKwhRaw": {"histogramData": [today, *yesterday]},
+    }
+
+
+async def test_setup_reads_energy_produced_on_galevo_heat_pumps(hass, monkeypatch):
+    device = _mock_device(
+        has_metering=True, system_type=SystemType.GALEVO, hpmp_sys=True
+    )
+    _mock_client(
+        monkeypatch,
+        SimpleNamespace(
+            async_connect=AsyncMock(return_value=True),
+            async_hello=AsyncMock(return_value=device),
+        ),
+    )
+    monkeypatch.setattr(
+        hass.config_entries, "async_forward_entry_setups", AsyncMock()
+    )
+    entry = _entry(**{ENERGY_SCAN_INTERVAL: 30})
+    entry.add_to_hass(hass)
+    entry._async_set_state(hass, ConfigEntryState.SETUP_IN_PROGRESS, None)
+
+    assert await async_setup_entry(hass, entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    metering = hass.data[DOMAIN][entry.unique_id][METERING_COORDINATOR]
+    assert metering.update_interval.total_seconds() == 1800
+    device.async_update_metering.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("system_type", "has_metering", "hpmp_sys", "api_url"),
+    [
+        (SystemType.GALEVO, True, False, ARISTON_API_URL),
+        (SystemType.GALEVO, False, True, ARISTON_API_URL),
+        (SystemType.BSB, True, True, ARISTON_API_URL),
+        (SystemType.GALEVO, True, True, "https://example.com/api/v2/"),
+    ],
+    ids=["hybrid or boiler", "no metering", "bsb", "other api url"],
+)
+async def test_setup_skips_energy_produced_on_other_plants(
+    hass, monkeypatch, system_type, has_metering, hpmp_sys, api_url
+):
+    device = _mock_device(
+        has_metering=has_metering, system_type=system_type, hpmp_sys=hpmp_sys
+    )
+    _mock_client(
+        monkeypatch,
+        SimpleNamespace(
+            async_connect=AsyncMock(return_value=True),
+            async_hello=AsyncMock(return_value=device),
+        ),
+    )
+    monkeypatch.setattr(
+        hass.config_entries, "async_forward_entry_setups", AsyncMock()
+    )
+    entry = _entry()
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, API_URL_SETTING: api_url}
+    )
+    entry._async_set_state(hass, ConfigEntryState.SETUP_IN_PROGRESS, None)
+
+    assert await async_setup_entry(hass, entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert METERING_COORDINATOR not in hass.data[DOMAIN][entry.unique_id]
+    device.async_update_metering.assert_not_awaited()
+
+
+async def test_energy_produced_and_cop_sensors_show_yesterdays_totals(
+    hass, enable_custom_integrations, monkeypatch, freezer
+):
+    await hass.config.async_set_time_zone("Europe/Bucharest")
+    freezer.move_to("2026-12-05T12:30:00+02:00")
+    entry, api = _mock_galevo(
+        hass,
+        monkeypatch,
+        hpmp_sys=True,
+        plant_modes=[PlantMode.WINTER, PlantMode.COOLING],
+        has_boiler=True,
+    )
+    api.async_get_metering_data.return_value = _metering_data()
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    api.async_get_metering_data.assert_awaited_once_with(
+        "gateway-1", api.async_get_features_for_device.return_value, True
+    )
+    for use, produced in (("heating", "18.75"), ("water", "5.7"), ("cooling", "0.0")):
+        sensor = hass.states.get(_sensor_id(f"energy_produced_for_{use}_yesterday"))
+        assert sensor.state == produced
+        assert sensor.attributes[ATTR_LAST_RESET] == "2026-12-04T00:00:00+02:00"
+        assert sensor.attributes[ATTR_DEVICE_CLASS] == SensorDeviceClass.ENERGY
+        assert sensor.attributes[ATTR_STATE_CLASS] == SensorStateClass.TOTAL
+        assert (
+            sensor.attributes[ATTR_UNIT_OF_MEASUREMENT] == UnitOfEnergy.KILO_WATT_HOUR
+        )
+    for name, efficiency in (
+        ("cop_for_heating_yesterday", "3.0"),
+        ("cop_for_water_yesterday", "1.9"),
+        ("eer_for_cooling_yesterday", STATE_UNKNOWN),
+    ):
+        sensor = hass.states.get(_sensor_id(name))
+        assert sensor.state == efficiency
+        assert sensor.attributes[ATTR_STATE_CLASS] == SensorStateClass.MEASUREMENT
+        assert ATTR_UNIT_OF_MEASUREMENT not in sensor.attributes
+
+
+async def test_energy_produced_sensors_follow_cooling_and_hot_water_support(
+    hass, enable_custom_integrations, monkeypatch
+):
+    entry, api = _mock_galevo(
+        hass,
+        monkeypatch,
+        hpmp_sys=True,
+        plant_modes=[PlantMode.SUMMER, PlantMode.WINTER, PlantMode.OFF],
+    )
+    api.async_get_metering_data.return_value = _metering_data()
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert api.async_get_metering_data.await_args.args[2] is False
+    assert hass.states.get(_sensor_id("energy_produced_for_heating_yesterday"))
+    assert hass.states.get(_sensor_id("cop_for_heating_yesterday"))
+    for name in (
+        "energy_produced_for_water_yesterday",
+        "cop_for_water_yesterday",
+        "energy_produced_for_cooling_yesterday",
+        "eer_for_cooling_yesterday",
+    ):
+        assert hass.states.get(_sensor_id(name)) is None
+
+
+async def test_setup_does_not_wait_for_the_web_app(
+    hass, enable_custom_integrations, monkeypatch
+):
+    entry, api = _mock_galevo(hass, monkeypatch, hpmp_sys=True)
+    web_app_answers = asyncio.Event()
+
+    async def get_metering_data(*args):
+        await web_app_answers.wait()
+        return _metering_data()
+
+    api.async_get_metering_data.side_effect = get_metering_data
+    produced_id = _sensor_id("energy_produced_for_heating_yesterday")
+    cop_id = _sensor_id("cop_for_heating_yesterday")
+
+    async with asyncio.timeout(5):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(produced_id).state == STATE_UNKNOWN
+    assert hass.states.get(cop_id).state == STATE_UNKNOWN
+
+    web_app_answers.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass.states.get(produced_id).state == "18.75"
+    assert hass.states.get(cop_id).state == "3.0"
+
+
+async def test_unload_cancels_a_pending_web_app_request(
+    hass, enable_custom_integrations, monkeypatch
+):
+    entry, api = _mock_galevo(hass, monkeypatch, hpmp_sys=True)
+    requested, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def get_metering_data(*args):
+        requested.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    api.async_get_metering_data.side_effect = get_metering_data
+
+    async with asyncio.timeout(5):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await requested.wait()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+    assert cancelled.is_set()
+
+
+@pytest.mark.parametrize(
+    ("failed_poll", "error"),
+    [
+        (
+            "first",
+            ConnectionException("R2 login page has no __RequestVerificationToken"),
+        ),
+        ("later", ConnectionException(403)),
+    ],
+)
+async def test_web_app_failure_only_affects_its_sensors(
+    hass, enable_custom_integrations, monkeypatch, caplog, failed_poll, error
+):
+    entry, api = _mock_galevo(
+        hass, monkeypatch, hpmp_sys=True, **{ENERGY_SCAN_INTERVAL: 1}
+    )
+    data = _metering_data()
+    api.async_get_metering_data.side_effect = (
+        [error, data] if failed_poll == "first" else [data, error, data]
+    )
+    heating_id = _sensor_id("energy_produced_for_heating_yesterday")
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    if failed_poll == "later":
+        assert hass.states.get(heating_id).state == "18.75"
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+        await hass.async_block_till_done()
+
+    coordinators = hass.data[DOMAIN][entry.unique_id]
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(heating_id).state == STATE_UNAVAILABLE
+    assert coordinators[COORDINATOR].last_update_success
+    assert coordinators[ENERGY_COORDINATOR].last_update_success
+    errors = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+    ]
+    assert len(errors) == 1
+    assert errors[0].endswith(f"Ariston web app metering failed: {error}")
+    assert not hass.config_entries.flow.async_progress()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+    await hass.async_block_till_done()
+
+    assert hass.states.get(heating_id).state == "18.75"
+
+
+async def test_web_app_rate_limit_keeps_the_block_delay(
+    hass, enable_custom_integrations, monkeypatch
+):
+    entry, api = _mock_galevo(hass, monkeypatch, hpmp_sys=True)
+    api.async_get_metering_data.side_effect = ConnectionException(
+        429, "blocked", retry_after=7200
+    )
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    coordinators = hass.data[DOMAIN][entry.unique_id]
+    error = coordinators[METERING_COORDINATOR].last_exception
+    assert isinstance(error, UpdateFailed)
+    assert error.retry_after == 7202
+    assert coordinators[COORDINATOR].last_update_success
+    assert coordinators[ENERGY_COORDINATOR].last_update_success
 
 
 async def test_primary_refresh_failure_still_blocks_setup(hass, monkeypatch, caplog):
