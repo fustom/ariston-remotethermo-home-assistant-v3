@@ -56,6 +56,9 @@ _RETAINED_HOURS = 48
 _HISTORY_ATTR = "_ha_hourly_history"
 _HOUR = dt.timedelta(hours=1)
 _GALEVO_TWO_HOUR_TYPES = {
+    # GALEVO heat pumps report their total energy in the same two-hour buckets.
+    ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY,
+    ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY,
     ConsumptionType.CENTRAL_HEATING_GAS,
     ConsumptionType.DOMESTIC_HOT_WATER_GAS,
     ConsumptionType.CENTRAL_HEATING_ELECTRICITY,
