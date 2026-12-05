@@ -1,0 +1,56 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "设备已配置",
+      "reauth_successful": "重新认证成功"
+    },
+    "error": {
+      "cannot_connect": "连接失败",
+      "invalid_auth": "登录凭据无效",
+      "unknown": "发生意外错误"
+    },
+    "step": {
+      "user": {
+        "data": {
+          "password": "密码",
+          "username": "用户名",
+          "api_url_setting": "Ariston API 地址",
+          "api_user_agent": "Ariston API 用户代理"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "extra_energy_features": "额外的能耗相关实体",
+          "scan_interval": "分区轮询间隔（秒）",
+          "energy_scan_interval": "能耗轮询间隔（分钟）",
+          "bus_errors_scan_interval": "总线错误轮询间隔（秒）",
+          "rated_power_w": "设备额定功率（W）"
+        },
+        "data_description": {
+          "rated_power_w": "请输入设备铭牌上的额定电功率（瓦）。系统会根据加热状态估算瞬时功耗。留空时，瞬时功率传感器将显示为未知。"
+        },
+        "title": "配置 Ariston"
+      }
+    }
+  },
+  "entity": {
+    "climate": {
+      "ariston_thermostat": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "protection": "保护",
+              "automatic": "自动",
+              "reduced": "降低设定温度",
+              "comfort": "舒适"
+            }
+          }
+        }
+      }
+    }
+  }
+}
