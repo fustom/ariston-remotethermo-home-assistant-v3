@@ -1230,7 +1230,7 @@ ARISTON_NUMBER_TYPES: list[AristonNumberEntityDescription] = [
         native_step=1,
         get_native_value=lambda entity: entity.device.water_heater_reduced_temperature,
         set_native_value=lambda entity,
-        value: entity.device.async_set_water_heater_reduced_temperature(value),
+        value: entity.coordinator.async_set_water_heater_reduced_temperature(value),
         system_types=[SystemType.VELIS],
         whe_types=[WheType.NuosSplit],
     ),
