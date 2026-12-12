@@ -610,6 +610,27 @@ ARISTON_SENSOR_TYPES: list[AristonSensorEntityDescription] = [
         get_last_reset=lambda entity: period_last_reset(ConsumptionTimeInterval.LAST_DAY),
     ),
     AristonSensorEntityDescription(
+        key="Central cooling total energy consumption",
+        name=f"{NAME} central cooling total energy consumption",
+        icon="mdi:cash",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.TOTAL,
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_features=[
+            DeviceFeatures.HAS_METERING,
+            ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY.name,
+        ],
+        coordinator=ENERGY_COORDINATOR,
+        daily_consumption_type=ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
+        get_native_value=lambda entity: period_total(
+            entity.device,
+            ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
+            ConsumptionTimeInterval.LAST_DAY,
+        ),
+        get_last_reset=lambda entity: period_last_reset(ConsumptionTimeInterval.LAST_DAY),
+    ),
+    AristonSensorEntityDescription(
         key="Central heating gas consumption",
         name=f"{NAME} central heating gas consumption",
         icon="mdi:cash",
