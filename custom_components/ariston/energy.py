@@ -77,7 +77,7 @@ def daily_bucket_hours(device, consumption_type: ConsumptionType) -> int:
             (WheType.Andris2, 25),
         ) else 1
     if consumption_type == ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY:
-        return 2 if model == (WheType.NuosSplit, 7) else 1
+        return 2 if model in ((WheType.NuosSplit, 6), (WheType.NuosSplit, 7)) else 1
     return 1
 
 
