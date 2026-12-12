@@ -175,7 +175,9 @@ def restore_history(
     state = _history_state(device, consumption_type.value)
     bucket_hours = daily_bucket_hours(device, consumption_type)
     phase = _bucket_phase(device)
-    latest = _latest_bucket_start(_local_now(now), bucket_hours, phase)
+    latest = _latest_bucket_key(
+        device, consumption_type, _local_now(now), bucket_hours, phase
+    )
     oldest = latest - (_RETAINED_HOURS - 1) * _HOUR
     if _uses_galevo_two_hour_buckets(device, consumption_type):
         snapshot = _parse_bucket_snapshot(saved_snapshot, latest)
@@ -212,9 +214,10 @@ def _bucket_history(
     The cloud replaces `v[]` on every fetch. The buckets of a new list are
     stamped with their start time (`v[23]` = `latest`) and merged into the
     history. A list already seen keeps its timestamps across midnight.
-    An equal list also keeps its timestamps for GALEVO two-hour sequences.
-    A null bucket never replaces a known value: the cloud sometimes
-    returns nulls for hours it already reported.
+    An equal list also keeps its timestamps for GALEVO two-hour sequences,
+    and a changed one is dated from the previous list when they match (see
+    `_date_from_snapshot`). A null bucket never replaces a known value: the
+    cloud sometimes returns nulls for hours it already reported.
 
     The sensors save it in their restore data (see `export_history`), so
     it survives a restart.
@@ -223,8 +226,10 @@ def _bucket_history(
     if remember_snapshot:
         values = tuple(buckets)
         snapshot = state.get("snapshot")
-        if snapshot is not None and snapshot[1] == values:
-            return state["hours"]
+        if snapshot is not None:
+            if snapshot[1] == values:
+                return state["hours"]
+            latest = _date_from_snapshot(snapshot, values, latest, step)
         state["snapshot"] = (latest, values)
     elif state["source"] is buckets:
         return state["hours"]
@@ -240,6 +245,56 @@ def _bucket_history(
         start: value for start, value in history.items() if start >= oldest
     }
     return state["hours"]
+
+
+def _same_bucket(previous: Any, value: Any) -> bool:
+    """Return whether two bucket values agree; a null agrees with anything."""
+    if previous is None or value is None:
+        return True
+    try:
+        return abs(float(previous) - float(value)) < 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+def _date_from_snapshot(
+    snapshot: tuple, values: tuple, latest: dt.datetime, step: dt.timedelta
+) -> dt.datetime:
+    """Return the latest bucket start of a changed GALEVO list.
+
+    The new list is the previous one moved on by k buckets, so it is dated
+    from the previous list (`previous latest + k * step`). The cloud lists
+    a bucket some minutes after it ends, and a changed list seen in that
+    gap (after a missed poll or a restart) ends a bucket before the clock's
+    `latest`. Dated from the clock, every bucket would move by one, and
+    back again on the next fetch (#586, #587). k must be the only shift
+    under which the two lists agree. The previous list's newest bucket is
+    left out of the comparison only when no shift agrees with it, because
+    the cloud may still revise that bucket.
+
+    A list cannot hold a bucket that has not ended, so the result is never
+    later than `latest`. A shift past it means the previous list was dated
+    too late (a first fetch in that gap), and `latest` corrects it. With no
+    single match (for example all zeros), `latest` is kept as well.
+    """
+    previous_latest, previous = snapshot
+    if len(previous) != len(values) or previous_latest > latest:
+        return latest
+    max_shift = min(int((latest - previous_latest) / step), len(values) // 2)
+    for compared in (len(previous), len(previous) - 1):
+        shifts = [
+            shift
+            for shift in range(max_shift + 1)
+            if all(
+                _same_bucket(previous[index], values[index - shift])
+                for index in range(shift, compared)
+            )
+        ]
+        if len(shifts) == 1:
+            return previous_latest + shifts[0] * step
+        if shifts:
+            break
+    return latest
 
 
 def _find_buckets(device, consumption_type, time_interval) -> Optional[list]:
@@ -260,8 +315,9 @@ def _find_buckets(device, consumption_type, time_interval) -> Optional[list]:
 
 
 def _bucket_phase(device) -> int:
-    """Return the UTC hour parity for the device's two-hour grid."""
-    # Issue #552 samples align VELIS on odd hours, and #553 aligns GALEVO on even hours.
+    """Return the UTC hour parity of the history keys for two-hour buckets."""
+    # Issue #552 samples align VELIS on odd hours. GALEVO keys stay on even
+    # UTC hours; `_galevo_latest_bucket_key` says where its buckets start.
     # shortcut: The samples cover winter. Verify the grid with summer data.
     return int(getattr(device, "system_type", None) == SystemType.VELIS)
 
@@ -278,6 +334,34 @@ def _latest_bucket_start(
     """Return the start of the latest bucket the cloud includes."""
     current = _bucket_start(moment, bucket_hours, phase)
     return current - 2 * _HOUR if bucket_hours == 2 else current
+
+
+def _galevo_latest_bucket_key(moment: dt.datetime) -> dt.datetime:
+    """Return the history key of the latest completed GALEVO bucket.
+
+    GALEVO two-hour buckets start at even hours of local time: odd UTC
+    hours in Europe/Warsaw and Europe/Rome in winter (#586, #587), even
+    ones in Europe/Bucharest (#553). The keys stay on the even-UTC grid, so
+    a bucket that starts at an odd UTC hour is keyed one hour early. Local
+    midnight is then a bucket boundary, so every bucket still falls in its
+    own local day.
+    """
+    local = dt_util.as_local(moment).replace(minute=0, second=0, microsecond=0)
+    current = dt_util.as_utc(local.replace(hour=local.hour - local.hour % 2))
+    return _bucket_start(current - 2 * _HOUR, 2, 0)
+
+
+def _latest_bucket_key(
+    device,
+    consumption_type: ConsumptionType,
+    moment: dt.datetime,
+    bucket_hours: int,
+    phase: int,
+) -> dt.datetime:
+    """Return the history key of the latest bucket the cloud includes."""
+    if _uses_galevo_two_hour_buckets(device, consumption_type):
+        return _galevo_latest_bucket_key(moment)
+    return _latest_bucket_start(moment, bucket_hours, phase)
 
 
 def _day_bucket_range(
@@ -331,7 +415,7 @@ def _daily_total(
     """Sum today's available buckets or all of yesterday's buckets."""
     step = bucket_hours * _HOUR
     phase = _bucket_phase(device)
-    latest = _latest_bucket_start(local, bucket_hours, phase)
+    latest = _latest_bucket_key(device, consumption_type, local, bucket_hours, phase)
     history = _bucket_history(
         device,
         consumption_type.value,
