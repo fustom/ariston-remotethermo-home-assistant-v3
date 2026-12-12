@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
 import time
 
 import voluptuous as vol
 
 from ariston import Ariston, DeviceAttribute, SystemType
+from ariston.ariston_api import ConnectionException
 from ariston.const import ARISTON_API_URL, ARISTON_USER_AGENT
+from ariston.galevo_device import AristonGalevoDevice
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_DEVICE_ID,
@@ -21,6 +24,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util.unit_system import METRIC_SYSTEM
 
 from .const import (
@@ -35,6 +39,7 @@ from .const import (
     DOMAIN,
     ENERGY_COORDINATOR,
     ENERGY_SCAN_INTERVAL,
+    METERING_COORDINATOR,
     RATED_POWER_W,
 )
 from .coordinator import (
@@ -149,6 +154,16 @@ def _remaining_block(hass: HomeAssistant, entry: ConfigEntry) -> float:
     return blocked_until - time.time()
 
 
+async def _async_update_metering(device: AristonGalevoDevice) -> None:
+    """Update the metering data; report web app errors as failed updates."""
+    try:
+        await device.async_update_metering()
+    except ConnectionException as error:
+        if rate_limit_retry_after(error) is not None:
+            raise  # The coordinator reports the block and its delay.
+        raise UpdateFailed(f"Ariston web app metering failed: {error}") from error
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Ariston from a config entry."""
     # Home Assistant also retries setup when it finishes starting, whatever
@@ -236,6 +251,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             hass.data[DOMAIN][entry.unique_id][ENERGY_COORDINATOR] = energy_coordinator
             await energy_coordinator.async_refresh()
+
+            # Energy produced comes from the Ariston NET web app, whose fixed
+            # address only matches the default API URL. Hybrids (no hpmpSys) are
+            # left out: their heat produced may include the boiler's.
+            if (
+                device.system_type == SystemType.GALEVO
+                and device.hpmp_sys
+                and api_url_setting == ARISTON_API_URL
+            ):
+                metering_coordinator = DeviceDataUpdateCoordinator(
+                    hass,
+                    device,
+                    energy_interval_minutes * 60,
+                    METERING_COORDINATOR,
+                    partial(_async_update_metering, device),
+                    config_entry=entry,
+                )
+                hass.data[DOMAIN][entry.unique_id][METERING_COORDINATOR] = (
+                    metering_coordinator
+                )
+                # Setup does not wait for the web app login.
+                entry.async_create_background_task(
+                    hass,
+                    metering_coordinator.async_refresh(),
+                    f"{DOMAIN} metering refresh",
+                )
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

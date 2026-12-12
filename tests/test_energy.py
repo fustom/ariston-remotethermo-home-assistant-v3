@@ -6,6 +6,7 @@ days differ.
 """
 
 import datetime as dt
+import json
 import zoneinfo
 from types import SimpleNamespace
 
@@ -19,6 +20,9 @@ from ariston.const import (
 from homeassistant.util import dt as dt_util
 
 from custom_components.ariston.energy import (
+    _date_from_snapshot,
+    export_bucket_snapshot,
+    export_history,
     period_last_reset,
     period_total,
     previous_day_total,
@@ -29,6 +33,17 @@ ROME = zoneinfo.ZoneInfo("Europe/Rome")
 UTC = dt.timezone.utc
 DAY = ConsumptionTimeInterval.LAST_DAY
 DHW = ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY
+
+# Nimbus FLEX M capture on PR #587 (Europe/Warsaw), fetched at 11:13 UTC on
+# 5 December. The lists already end with the 09:00-11:00 UTC bucket.
+FLEX_M_HEATING = [
+    1.719, 1.955, 1.044, 1.883, 1.213, 1.211, 1.552, 0.347, 1.3, 1.394, 1.333, 1.405,
+    1.777, 2.4, 1.161, 1.511, 2.005, 1.597, 0.805, 1.355, 0.0, 0.872, 1.383, 0.844,
+]
+FLEX_M_DHW = [
+    0.197, 0.511, 1.563, 0.783, 0.797, 2.336, 0.0, 0.0, 0.608, 1.05, 0.013, 0.0,
+    0.244, 0.455, 1.452, 0.738, 0.977, 0.28, 0.0, 0.0, 0.0, 1.575, 0.766, 1.541,
+]
 
 
 @pytest.fixture(autouse=True)
@@ -275,9 +290,289 @@ def test_galevo_uses_completed_two_hour_buckets(
     )
 
 
+@pytest.mark.parametrize(
+    "consumption_type",
+    [
+        ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY,
+        ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY,
+        ConsumptionType.CENTRAL_COOLING_TOTAL_ENERGY,
+    ],
+)
+def test_galevo_total_energy_counts_each_two_hour_bucket_once(consumption_type):
+    """A GALEVO heat pump also reports total energy in two-hour buckets.
+
+    Replays two days of hourly polls at hh:53 in Europe/Bucharest. As with
+    the gas and electricity sequences in #553, the cloud returns the 24
+    latest completed two-hour buckets (48 h) on even UTC hours, so `v[]`
+    only advances on every second poll. Read as hourly buckets, each day
+    also counted about half of the day before (79.7 kWh reported for a day
+    whose buckets add up to about 33 kWh).
+    """
+    bucharest = zoneinfo.ZoneInfo("Europe/Bucharest")
+    dt_util.set_default_time_zone(bucharest)
+    sequence = {"k": consumption_type.value, "p": DAY.value}
+    device = _device([sequence])
+    device.system_type = SystemType.GALEVO
+    two_hours = dt.timedelta(hours=2)
+    origin = dt.datetime(2026, 12, 1, tzinfo=UTC)
+
+    def bucket_value(start):
+        # A distinct value per bucket, so counting one twice changes the sum.
+        return round(1 + (start - origin) / two_hours / 100, 3)
+
+    def cloud_reply(now):
+        hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        latest = hour - dt.timedelta(hours=hour.hour % 2) - two_hours
+        return [bucket_value(latest - (23 - i) * two_hours) for i in range(24)], latest
+
+    def day_total(day, latest):
+        start = dt_util.as_utc(dt_util.start_of_local_day(day))
+        starts = (start + i * two_hours for i in range(12))
+        return sum(bucket_value(s) for s in starts if s <= latest)
+
+    poll = dt.datetime(2026, 12, 3, 0, 53, tzinfo=bucharest)
+    while poll <= dt.datetime(2026, 12, 5, 0, 53, tzinfo=bucharest):
+        sequence["v"], latest = cloud_reply(poll)
+        assert period_total(device, consumption_type, DAY, now=poll) == pytest.approx(
+            day_total(poll.date(), latest)
+        ), poll
+        last_poll = poll
+        poll += dt.timedelta(hours=1)
+
+    # The 22:00-24:00 bucket of 4 December arrives after midnight.
+    assert previous_day_total(device, consumption_type, now=last_poll) == pytest.approx(
+        day_total(dt.date(2026, 12, 4), latest)
+    )
+
+
+@pytest.mark.parametrize(
+    ("consumption_type", "buckets", "yesterday"),
+    [
+        (ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY, FLEX_M_HEATING, 17.782),
+        (ConsumptionType.DOMESTIC_HOT_WATER_TOTAL_ENERGY, FLEX_M_DHW, 5.817),
+    ],
+)
+def test_galevo_odd_utc_buckets_keep_their_day_after_a_missed_poll(
+    consumption_type, buckets, yesterday
+):
+    """GALEVO buckets start at even local hours: odd UTC hours in Warsaw.
+
+    Replays hourly polls at hh:13 UTC around the PR #587 capture. The 13:13
+    poll is missed, so the next bucket first shows at 14:13, in the second
+    hour of its window. Dated on the even-UTC grid, that list moved every
+    bucket one slot later: yesterday's last bucket (v[17]) joined today's
+    total, and the next update took it out again. The 10:13 poll, also in
+    the second hour of its window, is the first one after a start.
+    """
+    dt_util.set_default_time_zone(zoneinfo.ZoneInfo("Europe/Warsaw"))
+    sequence = {"k": consumption_type.value, "p": DAY.value}
+    device = _device([sequence])
+    device.system_type = SystemType.GALEVO
+    later = [0.5, 0.25]  # the 11:00-13:00 and 13:00-15:00 UTC buckets
+    today = sum(buckets[18:])  # from the 00:00-02:00 local bucket
+
+    for hour, values, expected in (
+        (10, [1.0, *buckets[:-1]], today - buckets[-1]),
+        (11, buckets, today),
+        (12, buckets, today),
+        (14, [*buckets[1:], later[0]], today + later[0]),
+        (15, [*buckets[2:], *later], today + sum(later)),
+        (16, [*buckets[2:], *later], today + sum(later)),
+    ):
+        sequence["v"] = values
+        now = dt.datetime(2026, 12, 5, hour, 13, tzinfo=UTC)
+        assert period_total(device, consumption_type, DAY, now=now) == pytest.approx(
+            expected
+        ), hour
+        assert previous_day_total(device, consumption_type, now=now) == pytest.approx(
+            yesterday
+        ), hour
+
+
+def test_galevo_list_seen_before_its_newest_bucket_is_listed_keeps_its_dates():
+    """The cloud lists a bucket some minutes after it ends.
+
+    Replays polls at hh:05 UTC in Europe/Warsaw, with each bucket listed
+    10 minutes after it ends. The 12:05 poll is missed, so the 13:05 poll
+    is the first to see the 09:00-11:00 UTC bucket, while the 11:00-13:00
+    bucket that the clock expects is not listed yet. Dated from the clock,
+    every bucket moved one slot later until the next fetch.
+    """
+    dt_util.set_default_time_zone(zoneinfo.ZoneInfo("Europe/Warsaw"))
+    consumption_type = ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY
+    sequence = {"k": consumption_type.value, "p": DAY.value}
+    device = _device([sequence])
+    device.system_type = SystemType.GALEVO
+    today = sum(FLEX_M_HEATING[18:])
+
+    for hour, values, expected in (
+        (10, [1.0, *FLEX_M_HEATING[:-1]], today - FLEX_M_HEATING[-1]),
+        (11, [1.0, *FLEX_M_HEATING[:-1]], today - FLEX_M_HEATING[-1]),
+        (13, FLEX_M_HEATING, today),
+        (14, [*FLEX_M_HEATING[1:], 0.5], today + 0.5),
+        (15, [*FLEX_M_HEATING[1:], 0.5], today + 0.5),
+        (16, [*FLEX_M_HEATING[2:], 0.5, 0.25], today + 0.75),
+    ):
+        sequence["v"] = values
+        now = dt.datetime(2026, 12, 5, hour, 5, tzinfo=UTC)
+        assert period_total(device, consumption_type, DAY, now=now) == pytest.approx(
+            expected
+        ), hour
+        assert previous_day_total(device, consumption_type, now=now) == pytest.approx(
+            17.782
+        ), hour
+
+
+def test_galevo_dates_a_changed_list_from_the_previous_one():
+    """A changed list keeps the dates of the buckets it shares with the last one.
+
+    Home Assistant runs in UTC here, so the clock expects buckets at even
+    UTC hours, but this plant adds them at odd ones. The 13:13 poll is
+    missed, and the 14:13 poll comes before the bucket the clock expects.
+    """
+    dt_util.set_default_time_zone(dt_util.UTC)
+    consumption_type = ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY
+    sequence = {"k": consumption_type.value, "p": DAY.value}
+    device = _device([sequence])
+    device.system_type = SystemType.GALEVO
+
+    totals = []
+    for hour, values in (
+        (11, FLEX_M_HEATING),
+        (12, FLEX_M_HEATING),
+        (14, [*FLEX_M_HEATING[1:], 0.5]),
+        (15, [*FLEX_M_HEATING[2:], 0.5, 0.25]),
+    ):
+        sequence["v"] = values
+        now = dt.datetime(2026, 12, 5, hour, 13, tzinfo=UTC)
+        totals.append(period_total(device, consumption_type, DAY, now=now))
+
+    # Each new bucket adds its own value, and no other bucket changes day.
+    assert totals == pytest.approx(
+        [totals[0], totals[0], totals[0] + 0.5, totals[0] + 0.75]
+    )
+
+
+def test_galevo_first_fetch_dated_too_late_is_corrected_by_the_clock():
+    """A list is never dated after the clock's latest bucket.
+
+    The first fetch, at 13:05 UTC in Europe/Warsaw, comes before the cloud
+    lists the 11:00-13:00 UTC bucket, so the clock dates the list a bucket
+    too late. The next list, moved on by one, would be dated after the
+    clock if dated from the first one, so the clock corrects the dates.
+    They then stay correct, also over a restart.
+    """
+    dt_util.set_default_time_zone(zoneinfo.ZoneInfo("Europe/Warsaw"))
+    consumption_type = ConsumptionType.CENTRAL_HEATING_TOTAL_ENERGY
+    sequence = {"k": consumption_type.value, "p": DAY.value, "v": FLEX_M_HEATING}
+    device = _device([sequence])
+    device.system_type = SystemType.GALEVO
+    today = sum(FLEX_M_HEATING[18:])
+
+    period_total(
+        device, consumption_type, DAY, now=dt.datetime(2026, 12, 5, 13, 5, tzinfo=UTC)
+    )
+    sequence["v"] = [*FLEX_M_HEATING[1:], 0.5]
+    now = dt.datetime(2026, 12, 5, 14, 5, tzinfo=UTC)
+    assert period_total(device, consumption_type, DAY, now=now) == pytest.approx(
+        today + 0.5
+    )
+    assert previous_day_total(device, consumption_type, now=now) == pytest.approx(
+        17.782
+    )
+
+    saved = json.loads(
+        json.dumps(
+            (
+                export_history(device, consumption_type),
+                export_bucket_snapshot(device, consumption_type),
+            )
+        )
+    )
+    restarted = _device([sequence])
+    restarted.system_type = SystemType.GALEVO
+    now += dt.timedelta(minutes=30)
+    restore_history(
+        restarted, consumption_type, saved[0], saved_snapshot=saved[1], now=now
+    )
+    assert period_total(restarted, consumption_type, DAY, now=now) == pytest.approx(
+        today + 0.5
+    )
+    sequence["v"] = [*FLEX_M_HEATING[2:], 0.5, 0.25]
+    now = dt.datetime(2026, 12, 5, 16, 5, tzinfo=UTC)
+    assert period_total(restarted, consumption_type, DAY, now=now) == pytest.approx(
+        today + 0.75
+    )
+
+
+def test_galevo_restart_that_moves_the_poll_time_keeps_the_dates():
+    """Issue #586: polls at hh:07 before a restart and at hh:31 after it.
+
+    In Europe/Rome the buckets start at odd UTC hours. 0.283 is the last
+    bucket of 4 December (22:00-24:00 local) and must not count on the 5th.
+    """
+    consumption_type = ConsumptionType.CENTRAL_HEATING_GAS
+    series = [round(0.1 + 0.01 * i, 3) for i in range(23)] + [0.283, 0.022, 0.047, 0.18]
+    sequence = {"k": consumption_type.value, "p": DAY.value}
+    device = _device([sequence])
+    device.system_type = SystemType.GALEVO
+
+    totals = []
+    for offset, hour, minute in ((0, 0, 7), (1, 2, 7), (2, 3, 31), (3, 5, 31)):
+        if offset == 2:  # Restart: a new device restores the saved data.
+            saved = json.loads(
+                json.dumps(
+                    (
+                        export_history(device, consumption_type),
+                        export_bucket_snapshot(device, consumption_type),
+                    )
+                )
+            )
+            device = _device([sequence])
+            device.system_type = SystemType.GALEVO
+        sequence["v"] = series[offset : offset + 24]
+        now = dt.datetime(2026, 12, 5, hour, minute, tzinfo=UTC)
+        if offset == 2:
+            restore_history(
+                device, consumption_type, saved[0], saved_snapshot=saved[1], now=now
+            )
+        totals.append(period_total(device, consumption_type, DAY, now=now))
+
+    assert totals == pytest.approx([0.0, 0.022, 0.069, 0.249])
+    assert previous_day_total(device, consumption_type, now=now) == pytest.approx(
+        sum(series[12:24])
+    )
+
+
+def test_date_from_snapshot_needs_a_single_matching_shift():
+    step = dt.timedelta(hours=2)
+    latest = dt.datetime(2026, 12, 5, 8, tzinfo=UTC)
+    clock = latest + 2 * step
+    previous = tuple(round(0.1 * i, 3) for i in range(1, 25))
+    zeros = (0.0,) * 24
+    cases = [
+        ("moved on by one", previous, (*previous[1:], 9.0), latest + step),
+        ("missed poll", previous, (*previous[2:], 8.0, 9.0), latest + 2 * step),
+        ("newest revised", previous, (*previous[:-1], 9.0), latest),
+        ("moved on, newest revised", previous, (*previous[1:-1], 8.0, 9.0), latest + step),
+        ("null matches anything", previous, (None, *previous[2:-1], None, 9.0), latest + step),
+        ("text of a number matches it", previous, (*map(str, previous[1:]), 9.0), latest + step),
+        ("other text matches nothing", previous, ("x", *previous[2:], 9.0), clock),
+        ("all zeros: the clock decides", zeros, (*zeros[1:], 0.5), clock),
+        ("no match: the clock decides", previous, tuple(reversed(previous)), clock),
+        ("other length: the clock decides", previous, previous[1:], clock),
+        ("past the clock: the clock decides", previous, (*previous[3:], 7.0, 8.0, 9.0), clock),
+    ]
+    for name, old, new, expected in cases:
+        assert _date_from_snapshot((latest, old), new, clock, step) == expected, name
+    # A previous list dated after the clock (the clock moved back) is not used.
+    moved_on = (*previous[1:], 9.0)
+    assert _date_from_snapshot((clock + step, previous), moved_on, clock, step) == clock
+
+
 def test_hourly_buckets_advance_on_equal_snapshots():
     device = _device(_day_sequence([0.1] * 24))
-    device.system_type = SystemType.GALEVO
+    device.system_type = SystemType.BSB
     now = dt.datetime(2026, 11, 26, 9, 18, tzinfo=ROME)
     assert period_total(device, DHW, DAY, now=now) == pytest.approx(1.0)
 
@@ -307,7 +602,8 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
         device, consumption_type, {}, saved_snapshot=[start, buckets], now=now
     )
 
-    assert period_total(device, consumption_type, DAY, now=now) == pytest.approx(3.0)
+    # Only the 00:00-02:00 local bucket of the day has ended (v[23]).
+    assert period_total(device, consumption_type, DAY, now=now) == pytest.approx(2.0)
 
 
 @pytest.mark.parametrize(
@@ -328,7 +624,14 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
             ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
             0.3,
         ),
-        (SystemType.GALEVO, WheType.Evo2, 4, DHW, 0.3),
+        (SystemType.BSB, WheType.Evo2, 4, DHW, 0.3),
+        (
+            SystemType.GALEVO,
+            WheType.Evo2,
+            4,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            0.3,
+        ),
         (SystemType.VELIS, WheType.Evo, 4, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 5, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 4, ConsumptionType.DOMESTIC_HOT_WATER_ELECTRICITY, 0.3),
