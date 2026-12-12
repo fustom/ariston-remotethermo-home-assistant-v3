@@ -172,6 +172,32 @@ def test_nuos_heat_pump_sample_across_amsterdam_midnight():
         assert previous_day_total(device, pump, now=now) == pytest.approx(2.190)
 
 
+def test_nuos_model_6_pump_keeps_two_hour_velis_buckets():
+    """Model 6 snapshots stay stable between rotations and use the VELIS grid."""
+    brussels = zoneinfo.ZoneInfo("Europe/Brussels")
+    dt_util.set_default_time_zone(brussels)
+    pump = ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY
+    buckets = [0.1] * 24
+    device = _device([{"k": pump.value, "p": DAY.value, "v": buckets}])
+    device.system_type = SystemType.VELIS
+    device.whe_type = WheType.NuosSplit
+    device.whe_model_type = 6
+
+    for hour in (14, 15):
+        device.consumptions_sequences = [
+            {"k": pump.value, "p": DAY.value, "v": buckets.copy()}
+        ]
+        now = dt.datetime(2026, 11, 28, hour, 5, tzinfo=brussels)
+        assert period_total(device, pump, DAY, now=now) == pytest.approx(0.7)
+
+    # The cloud rotates one slot after 15:00 UTC; the newest value is 0.2.
+    device.consumptions_sequences = [
+        {"k": pump.value, "p": DAY.value, "v": [*buckets[1:], 0.2]}
+    ]
+    rotated = dt.datetime(2026, 11, 28, 17, 5, tzinfo=brussels)
+    assert period_total(device, pump, DAY, now=rotated) == pytest.approx(0.9)
+
+
 @pytest.mark.parametrize(
     ("consumption_type", "buckets", "oldest", "before_shift", "after_shift", "yesterday"),
     [
@@ -288,6 +314,20 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
     ("system_type", "whe_type", "model", "consumption_type", "expected"),
     [
         (SystemType.VELIS, WheType.Evo2, 4, DHW, 0.1),
+        (
+            SystemType.VELIS,
+            WheType.NuosSplit,
+            6,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            0.1,
+        ),
+        (
+            SystemType.VELIS,
+            WheType.NuosSplit,
+            5,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            0.3,
+        ),
         (SystemType.GALEVO, WheType.Evo2, 4, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo, 4, DHW, 0.3),
         (SystemType.VELIS, WheType.Evo2, 5, DHW, 0.3),
