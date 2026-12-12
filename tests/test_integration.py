@@ -1,5 +1,6 @@
 """Tests for config-entry setup, services, and unload handling."""
 
+import asyncio
 from datetime import timedelta
 import logging
 from types import SimpleNamespace
@@ -41,6 +42,7 @@ from homeassistant.components.sensor import (
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_DEVICE_ID,
+    ATTR_TEMPERATURE,
     ATTR_UNIT_OF_MEASUREMENT,
     CONF_DEVICE,
     CONF_PASSWORD,
@@ -67,6 +69,7 @@ from custom_components.ariston import (
 )
 from custom_components.ariston.const import (
     ARISTON_SENSOR_TYPES,
+    ARISTON_WATER_HEATER_TYPES,
     BUS_ERRORS_COORDINATOR,
     BUS_ERRORS_SCAN_INTERVAL,
     COORDINATOR,
@@ -76,6 +79,7 @@ from custom_components.ariston.const import (
     ENERGY_SCAN_INTERVAL,
 )
 from custom_components.ariston.sensor import AristonSensor
+from custom_components.ariston.water_heater import AristonWaterHeater
 
 
 def _entry(**options):
@@ -638,11 +642,12 @@ async def test_setup_returns_false_when_device_is_not_found(hass, monkeypatch):
     client.async_hello.assert_awaited_once()
 
 
-def test_set_item_by_id_schema_accepts_valid_payload():
+@pytest.mark.parametrize("zone", [0, 1])
+def test_set_item_by_id_schema_accepts_valid_payload(zone):
     payload = {
         ATTR_DEVICE_ID: "device-1",
         ATTR_ITEM_ID: "comfort_temp",
-        ATTR_ZONE: 1,
+        ATTR_ZONE: zone,
         ATTR_VALUE: 20,
     }
 
@@ -655,13 +660,98 @@ def test_set_item_by_id_schema_accepts_valid_payload():
 @pytest.mark.parametrize(
     "invalid_payload",
     [
-        {ATTR_DEVICE_ID: "device-1", ATTR_ITEM_ID: "item", ATTR_ZONE: 0, ATTR_VALUE: 1},
+        {ATTR_DEVICE_ID: "device-1", ATTR_ITEM_ID: "item", ATTR_ZONE: -1, ATTR_VALUE: 1},
         {ATTR_DEVICE_ID: "device-1", ATTR_ITEM_ID: "item", ATTR_ZONE: 1},
     ],
 )
 def test_set_item_by_id_schema_rejects_invalid_payload(invalid_payload):
     with pytest.raises(vol.Invalid):
         SET_ITEM_BY_ID_SCHEMA(invalid_payload)
+
+
+@pytest.mark.parametrize(
+    ("item_id", "setter_name", "old_value", "raw_value"),
+    [
+        ("DhwTemp", "async_set_water_heater_temperature", 55, 60),
+        ("DhwMode", "async_set_water_heater_operation_mode", "BOOST", 2),
+    ],
+)
+async def test_set_item_by_id_supersedes_pending_water_heater_write(
+    hass, monkeypatch, item_id, setter_name, old_value, raw_value
+):
+    """Wait for an older retry before applying a device property from the service."""
+    device = _mock_device(system_type=SystemType.GALEVO)
+    device.water_heater_target_temperature = 50
+    device.water_heater_current_mode_text = "MANUAL"
+    setter = AsyncMock()
+    setattr(device, setter_name, setter)
+    _mock_client(
+        monkeypatch,
+        MagicMock(
+            async_connect=AsyncMock(return_value=True),
+            async_hello=AsyncMock(return_value=device),
+        ),
+    )
+    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", AsyncMock())
+    entry = _entry()
+    entry.add_to_hass(hass)
+    entry._async_set_state(hass, ConfigEntryState.SETUP_IN_PROGRESS, None)
+    assert await async_setup_entry(hass, entry)
+    coordinator = hass.data[DOMAIN][entry.unique_id][COORDINATOR]
+    coordinator.async_request_refresh = AsyncMock()
+    entity = AristonWaterHeater(coordinator, ARISTON_WATER_HEATER_TYPES[0])
+    entity.async_write_ha_state = MagicMock()
+    if item_id == "DhwTemp":
+        await entity.async_set_temperature(**{ATTR_TEMPERATURE: old_value})
+    else:
+        await entity.async_set_operation_mode(old_value)
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    applied = []
+
+    async def retry(value):
+        started.set()
+        await release.wait()
+        applied.append(value)
+
+    async def raw_write(item_id, value, zone):
+        applied.append(value)
+
+    setter.side_effect = retry
+    device.async_set_item_by_id.side_effect = raw_write
+    registered_device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "serial-1")},
+    )
+    poll = asyncio.create_task(coordinator.async_refresh())
+    try:
+        async with asyncio.timeout(1):
+            await started.wait()
+        service = asyncio.create_task(
+            hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_ITEM_BY_ID,
+                {
+                    ATTR_DEVICE_ID: registered_device.id,
+                    ATTR_ITEM_ID: item_id,
+                    ATTR_ZONE: 0,
+                    ATTR_VALUE: raw_value,
+                },
+                blocking=True,
+            )
+        )
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        await poll
+    await service
+    assert applied == [old_value, raw_value]
+    device.async_set_item_by_id.assert_awaited_once_with(item_id, float(raw_value), 0)
+
+    await coordinator.async_refresh()
+
+    assert setter.await_count == 2  # The initial command and the in-flight retry.
 
 
 async def test_unload_keeps_entry_data_when_platform_unload_fails(hass, monkeypatch):

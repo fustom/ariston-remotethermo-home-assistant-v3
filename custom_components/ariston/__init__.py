@@ -64,7 +64,7 @@ SET_ITEM_BY_ID_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_DEVICE_ID): cv.string,
         vol.Required(ATTR_ITEM_ID): cv.string,
-        vol.Required(ATTR_ZONE): vol.All(cv.positive_int, vol.Range(min=1)),
+        vol.Required(ATTR_ZONE): cv.positive_int,
         vol.Required(ATTR_VALUE): vol.Coerce(float),
     }
 )
@@ -244,7 +244,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if device.system_type == SystemType.GALEVO:
 
             async def async_set_item_by_id_service(service_call):
-                """Create a vacation on the target device."""
+                """Set a property on the target device."""
                 device_id = service_call.data.get(ATTR_DEVICE_ID)
                 item_id = service_call.data.get(ATTR_ITEM_ID)
                 zone = service_call.data.get(ATTR_ZONE)
@@ -259,7 +259,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 coordinator: DeviceDataUpdateCoordinator = hass.data[DOMAIN][
                     entry.unique_id
                 ][COORDINATOR]
-                await coordinator.device.async_set_item_by_id(item_id, value, zone)
+                await coordinator.async_set_item_by_id(item_id, value, zone)
 
             hass.services.async_register(
                 DOMAIN,
