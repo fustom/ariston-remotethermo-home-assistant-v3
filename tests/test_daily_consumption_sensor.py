@@ -540,18 +540,33 @@ async def test_galevo_restart_at_midnight_waits_for_the_final_bucket(
 
 
 @pytest.mark.parametrize(
-    ("system_type", "consumption_type", "hour"),
+    ("system_type", "whe_type", "model", "consumption_type", "hour"),
     [
-        (SystemType.VELIS, DHW, 2),
-        (SystemType.GALEVO, ConsumptionType.CENTRAL_HEATING_GAS, 3),
+        (SystemType.VELIS, WheType.Evo2, 4, DHW, 2),
+        (SystemType.GALEVO, WheType.Evo2, 4, ConsumptionType.CENTRAL_HEATING_GAS, 3),
+        (
+            SystemType.VELIS,
+            WheType.NuosSplit,
+            6,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            2,
+        ),
     ],
 )
 async def test_two_hour_sensor_migrates_hourly_restore_data(
-    hass, coordinator, ariston_device, freezer, system_type, consumption_type, hour
+    hass,
+    coordinator,
+    ariston_device,
+    freezer,
+    system_type,
+    whe_type,
+    model,
+    consumption_type,
+    hour,
 ):
     ariston_device.system_type = system_type
-    ariston_device.whe_type = WheType.Evo2
-    ariston_device.whe_model_type = 4
+    ariston_device.whe_type = whe_type
+    ariston_device.whe_model_type = model
     now = dt.datetime(2026, 11, 26, hour, 5, tzinfo=ROME)
     freezer.move_to(now)
     saved = {
@@ -576,6 +591,7 @@ async def test_two_hour_sensor_migrates_hourly_restore_data(
     assert entity.booked == []
     saved = entity.extra_restore_state_data.as_dict()
     assert saved["baseline"] == pytest.approx(1.425)
+    assert saved["bucket_hours"] == 2
     assert ("bucket_snapshot" in saved) == (system_type == SystemType.GALEVO)
 
     freezer.move_to(now + dt.timedelta(minutes=10))
