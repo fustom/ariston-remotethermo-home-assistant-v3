@@ -166,10 +166,8 @@ class AristonWaterHeater(AristonEntity, WaterHeaterEntity):
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn the water heater off."""
-        await self.device.async_set_power(False)
-        await async_refresh_after_set(self)
+        await self.coordinator.async_set_power(False)
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn the water heater on."""
-        await self.device.async_set_power(True)
-        await async_refresh_after_set(self)
+        await self.coordinator.async_set_power(True)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 import math
 import time
@@ -16,8 +16,10 @@ from ariston.base_device import AristonBaseDevice
 from ariston.const import DeviceProperties, EvoDeviceProperties
 from ariston.lux_device import AristonLuxDevice
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 
@@ -46,6 +48,13 @@ _GALEVO_DHW_SETTINGS: dict[str, _WaterHeaterSetting] = {
 }
 _WATER_HEATER_WRITE_MAX_RETRIES = 3
 
+# The cloud accepts a power command at once but can report the old "on" value
+# for a while afterwards. Poll again after these delays (seconds after the
+# command) instead of right away, and keep showing the commanded value until a
+# poll confirms it or the hold time ends.
+_POWER_REFRESH_DELAYS = (30, 90)
+_POWER_HOLD = timedelta(minutes=5)
+
 
 @dataclass
 class _PendingWaterHeaterWrite:
@@ -54,6 +63,14 @@ class _PendingWaterHeaterWrite:
     value: float | str
     after_update_sequence: int
     retries: int = 0
+
+
+@dataclass
+class _PendingPower:
+    """A power command that the cloud has not reported yet."""
+
+    value: bool
+    sent_at: datetime
 
 
 def pad_block_delay(retry_after: float) -> float:
@@ -124,6 +141,75 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
         self._pending_water_heater_writes: dict[
             _WaterHeaterSetting, _PendingWaterHeaterWrite
         ] = {}
+        self._pending_power: _PendingPower | None = None
+        self._power_refresh_unsubs: list[CALLBACK_TYPE] = []
+
+    @property
+    def water_heater_power_value(self) -> bool | None:
+        """Return the last power command until the cloud reports it."""
+        if (pending := self._pending_power) is not None and (
+            dt_util.utcnow() - pending.sent_at < _POWER_HOLD
+        ):
+            return pending.value
+        return self.device.water_heater_power_value
+
+    async def async_set_power(self, value: bool) -> None:
+        """Send a power command and show it until a later poll confirms it."""
+        await self.device.async_set_power(value)
+        self._cancel_power_refreshes()
+        self._pending_power = _PendingPower(value, dt_util.utcnow())
+        self._power_refresh_unsubs = [
+            async_call_later(self.hass, delay, self._async_power_refresh)
+            for delay in _POWER_REFRESH_DELAYS
+        ]
+        self.async_update_listeners()
+
+    async def _async_power_refresh(self, _now: datetime) -> None:
+        """Poll again while a power command is not confirmed."""
+        if self._pending_power is not None:
+            await self.async_request_refresh()
+
+    def _cancel_power_refreshes(self) -> None:
+        """Cancel the extra polls scheduled for a power command."""
+        for unsub in self._power_refresh_unsubs:
+            unsub()
+        self._power_refresh_unsubs = []
+
+    def _check_pending_power(self) -> None:
+        """Stop holding the power command once a poll reports it, or it expires."""
+        if (pending := self._pending_power) is None:
+            return
+        actual = getattr(self.device, "water_heater_power_value", None)
+        elapsed = (dt_util.utcnow() - pending.sent_at).total_seconds()
+        if actual == pending.value:
+            _LOGGER.debug(
+                "Power %s confirmed by the cloud %.0f s after the command",
+                pending.value,
+                elapsed,
+            )
+        elif elapsed >= _POWER_HOLD.total_seconds():
+            _LOGGER.warning(
+                "Power %s not confirmed by the cloud after %.0f s (reported %s)",
+                pending.value,
+                elapsed,
+                actual,
+            )
+        else:
+            _LOGGER.debug(
+                "Power %s not yet reported by the cloud %.0f s after the command "
+                "(reported %s)",
+                pending.value,
+                elapsed,
+                actual,
+            )
+            return
+        self._pending_power = None
+        self._cancel_power_refreshes()
+
+    async def async_shutdown(self) -> None:
+        """Cancel the extra power polls with the regular schedule."""
+        self._cancel_power_refreshes()
+        await super().async_shutdown()
 
     async def async_set_water_heater_value(
         self, setting: _WaterHeaterSetting, value: float | str
@@ -178,6 +264,7 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
             raise
 
         await self._async_verify_water_heater_writes(poll_sequence)
+        self._check_pending_power()
         return data
 
     async def _async_verify_water_heater_writes(self, poll_sequence: int) -> None:
