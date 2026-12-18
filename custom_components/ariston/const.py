@@ -207,6 +207,9 @@ class AristonSwitchEntityDescription(
 
     set_value: Callable[[Any, bool], Coroutine]
     get_is_on: Callable[[Any], bool]
+    # False when set_value publishes the new state itself and schedules its own
+    # refresh, so an immediate poll cannot replace it with stale cloud data.
+    refresh_after_set: bool = True
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -1052,8 +1055,9 @@ ARISTON_SWITCH_TYPES: list[AristonSwitchEntityDescription] = [
         key=VelisDeviceProperties.ON,
         name=f"{NAME} power",
         icon="mdi:power",
-        set_value=lambda entity, value: entity.device.async_set_power(value),
-        get_is_on=lambda entity: entity.device.water_heater_power_value,
+        set_value=lambda entity, value: entity.coordinator.async_set_power(value),
+        get_is_on=lambda entity: entity.coordinator.water_heater_power_value,
+        refresh_after_set=False,
         system_types=[SystemType.VELIS],
     ),
     AristonSwitchEntityDescription(

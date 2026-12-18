@@ -57,10 +57,14 @@ class AristonSwitch(AristonEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn the switch on."""
-        await self.entity_description.set_value(self, True)
-        await async_refresh_after_set(self)
+        await self._async_set(True)
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn the device off."""
-        await self.entity_description.set_value(self, False)
-        await async_refresh_after_set(self)
+        await self._async_set(False)
+
+    async def _async_set(self, value: bool) -> None:
+        """Send the new value and refresh unless the setter does it."""
+        await self.entity_description.set_value(self, value)
+        if self.entity_description.refresh_after_set:
+            await async_refresh_after_set(self)

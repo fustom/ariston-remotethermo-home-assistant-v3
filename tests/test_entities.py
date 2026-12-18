@@ -500,6 +500,8 @@ async def test_water_heater_power_commands(coordinator, ariston_device, method, 
         await getattr(entity, method)()
 
     ariston_device.async_set_power.assert_awaited_once_with(power)
+    # Cancel the extra polls scheduled for the command.
+    await coordinator.async_shutdown()
 
 
 async def test_water_heater_sets_operation_mode(coordinator, ariston_device):
