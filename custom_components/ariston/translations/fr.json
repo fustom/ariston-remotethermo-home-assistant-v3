@@ -1,6 +1,6 @@
 {
   "config": {
-    "avort": {
+    "abort": {
       "already_configured": "L'appareil est déjà configuré",
       "reauth_successful": "La réauthentification a réussi"
     },
@@ -14,7 +14,8 @@
         "data": {
           "password": "Mot de passe",
           "username": "Nom d'utilisateur",
-          "api_url_setting": "URL de l'API Ariston"
+          "api_url_setting": "URL de l'API Ariston",
+          "api_user_agent": "User-Agent de l'API Ariston"
         }
       }
     }
@@ -22,11 +23,15 @@
   "options": {
     "step": {
       "init": {
-        "données": {
+        "data": {
           "extra_energy_features": "Entités supplémentaires liées à l'énergie",
           "scan_interval": "Intervalle de scan de zone (secondes)",
           "energy_scan_interval": "Intervalle d'analyse énergétique (minutes)",
-          "bus_errors_scan_interval": "Intervalle d'analyse des erreurs de bus (secondes)"
+          "bus_errors_scan_interval": "Intervalle d'analyse des erreurs de bus (secondes)",
+          "rated_power_w": "Puissance nominale de l'appareil (W)"
+        },
+        "data_description": {
+          "rated_power_w": "Puissance électrique nominale en watts (indiquée sur l'étiquette de l'appareil). Sert à estimer la consommation instantanée selon l'état de chauffe. Laissez vide pour que le capteur de puissance instantanée affiche une valeur inconnue."
         },
         "title": "Configurer Ariston"
       }
@@ -39,9 +44,9 @@
           "preset_mode": {
             "state": {
               "protection": "Protection",
-              "automatic": "Automatic",
-              "reduced": "Reduced",
-              "comfort": "Comfort"
+              "automatic": "Automatique",
+              "reduced": "Réduit",
+              "comfort": "Confort"
             }
           }
         }
