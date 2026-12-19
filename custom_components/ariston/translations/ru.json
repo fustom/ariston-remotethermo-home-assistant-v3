@@ -13,7 +13,9 @@
       "user": {
         "data": {
           "password": "Пароль",
-          "username": "Имя пользователя"
+          "username": "Имя пользователя",
+          "api_url_setting": "URL API Ariston",
+          "api_user_agent": "User agent API Ariston"
         }
       }
     }
@@ -24,7 +26,12 @@
         "data": {
           "extra_energy_features": "Дополнительные объекты, связанные с энергией.",
           "scan_interval": "Интервал сканирования зоны (секунды).",
-          "energy_scan_interval": "Интервал сканирования энергии (минуты)."
+          "energy_scan_interval": "Интервал сканирования энергии (минуты).",
+          "bus_errors_scan_interval": "Интервал сканирования ошибок шины (секунды).",
+          "rated_power_w": "Номинальная мощность устройства (Вт)"
+        },
+        "data_description": {
+          "rated_power_w": "Номинальная электрическая мощность в ваттах (указана на табличке устройства). Используется для оценки мгновенного энергопотребления по состоянию нагрева. Если оставить поле пустым, датчик мгновенной мощности будет показывать неизвестное значение."
         },
         "title": "Настроить Аристон"
       }
@@ -36,10 +43,10 @@
         "state_attributes": {
           "preset_mode": {
             "state": {
-              "protection": "Protection",
-              "automatic": "Automatic",
-              "reduced": "Reduced",
-              "comfort": "Comfort"
+              "protection": "Защита",
+              "automatic": "Автоматический",
+              "reduced": "Пониженный",
+              "comfort": "Комфорт"
             }
           }
         }

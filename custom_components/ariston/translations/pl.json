@@ -14,7 +14,8 @@
         "data": {
           "password": "Hasło",
           "username": "Nazwa użytkownika",
-          "api_url_setting": "Adres URL API Ariston"
+          "api_url_setting": "Adres URL API Ariston",
+          "api_user_agent": "User agent API Ariston"
         }
       }
     }
@@ -26,7 +27,11 @@
           "extra_energy_features": "Dodatkowe encje związane z energią",
           "scan_interval": "Interwał skanowania strefy (sekundy)",
           "energy_scan_interval": "Interwał skanowania energii (minuty)",
-          "bus_errors_scan_interval": "Interwał skanowania błędów magistrali (sekundy)"
+          "bus_errors_scan_interval": "Interwał skanowania błędów magistrali (sekundy)",
+          "rated_power_w": "Moc znamionowa urządzenia (W)"
+        },
+        "data_description": {
+          "rated_power_w": "Znamionowa moc elektryczna w watach (z tabliczki znamionowej urządzenia). Służy do szacowania chwilowego poboru mocy na podstawie stanu ogrzewania. Jeśli pole pozostanie puste, czujnik mocy chwilowej będzie zgłaszał nieznaną wartość."
         },
         "title": "Konfiguruj Ariston"
       }
@@ -38,10 +43,10 @@
         "state_attributes": {
           "preset_mode": {
             "state": {
-              "protection": "Protection",
-              "automatic": "Automatic",
-              "reduced": "Reduced",
-              "comfort": "Comfort"
+              "protection": "Ochrona",
+              "automatic": "Automatyczny",
+              "reduced": "Obniżony",
+              "comfort": "Komfort"
             }
           }
         }

@@ -14,7 +14,8 @@
         "data": {
           "password": "Contrasenya",
           "username": "Nom d'usuari",
-          "api_url_setting": "URL de l'API d'Ariston"
+          "api_url_setting": "URL de l'API d'Ariston",
+          "api_user_agent": "Agent d'usuari de l'API d'Ariston"
         }
       }
     }
@@ -26,7 +27,11 @@
           "extra_energy_features": "Entitats extres relacionades amb l'energia",
           "scan_interval": "Interval d'exploració de zones (segons)",
           "energy_scan_interval": "Interval d'exploració d'energia (minuts)",
-          "bus_errors_scan_interval": "Interval d'exploració d'errors de bus (segons)"
+          "bus_errors_scan_interval": "Interval d'exploració d'errors de bus (segons)",
+          "rated_power_w": "Potència nominal del dispositiu (W)"
+        },
+        "data_description": {
+          "rated_power_w": "Potència elèctrica nominal en watts (segons l'etiqueta del dispositiu). S'utilitza per estimar el consum instantani segons l'estat de la calefacció. Si es deixa en blanc, el sensor de potència instantània indicarà un valor desconegut."
         },
         "title": "Configura l'Ariston"
       }
@@ -38,10 +43,10 @@
         "state_attributes": {
           "preset_mode": {
             "state": {
-              "protection": "Protection",
-              "automatic": "Automatic",
-              "reduced": "Reduced",
-              "comfort": "Comfort"
+              "protection": "Protecció",
+              "automatic": "Automàtic",
+              "reduced": "Reduït",
+              "comfort": "Confort"
             }
           }
         }

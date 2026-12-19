@@ -27,7 +27,11 @@
           "extra_energy_features": "Zusätzliche Energie-Entitäten",
           "scan_interval": "Zonen-Abfrageintervall (Sekunden)",
           "energy_scan_interval": "Energie-Abfrageintervall (Minuten)",
-          "bus_errors_scan_interval": "Bus-Fehler-Abfrageintervall (Sekunden)"
+          "bus_errors_scan_interval": "Bus-Fehler-Abfrageintervall (Sekunden)",
+          "rated_power_w": "Nennleistung des Geräts (W)"
+        },
+        "data_description": {
+          "rated_power_w": "Elektrische Nennleistung in Watt (laut Typenschild). Wird verwendet, um die momentane Leistungsaufnahme anhand des Heizzustands zu schätzen. Bleibt das Feld leer, meldet der Sensor für die momentane Leistung einen unbekannten Wert."
         },
         "title": "Ariston konfigurieren"
       }
