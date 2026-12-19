@@ -13,7 +13,9 @@
       "user": {
         "data": {
           "password": "Contraseña",
-          "username": "Usuario"
+          "username": "Usuario",
+          "api_url_setting": "URL de la API de Ariston",
+          "api_user_agent": "Agente de usuario de la API de Ariston"
         }
       }
     }
@@ -25,7 +27,11 @@
           "extra_energy_features": "Energia entidades extra ",
           "scan_interval": "Intervalo de escaneo de zona (segundos)",
           "energy_scan_interval": "Intervalo de escaneo de Energia(minutos)",
-          "bus_errors_scan_interval": "Intervalo de escaneo de errores de BUS(segundos)"
+          "bus_errors_scan_interval": "Intervalo de escaneo de errores de BUS(segundos)",
+          "rated_power_w": "Potencia nominal del dispositivo (W)"
+        },
+        "data_description": {
+          "rated_power_w": "Potencia eléctrica nominal en vatios (según la etiqueta del dispositivo). Se utiliza para estimar el consumo instantáneo según el estado de la calefacción. Si se deja vacío, el sensor de potencia instantánea indicará un valor desconocido."
         },
         "title": "Configurar Ariston"
       }
@@ -37,10 +43,10 @@
         "state_attributes": {
           "preset_mode": {
             "state": {
-              "protection": "Protection",
-              "automatic": "Automatic",
-              "reduced": "Reduced",
-              "comfort": "Comfort"
+              "protection": "Protección",
+              "automatic": "Automático",
+              "reduced": "Reducido",
+              "comfort": "Confort"
             }
           }
         }

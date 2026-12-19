@@ -1,0 +1,56 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Пристрій вже налаштовано",
+      "reauth_successful": "Повторна автентифікація пройшла успішно"
+    },
+    "error": {
+      "cannot_connect": "Не вдалося підключитися",
+      "invalid_auth": "Недійсна автентифікація",
+      "unknown": "Неочікувана помилка"
+    },
+    "step": {
+      "user": {
+        "data": {
+          "password": "Пароль",
+          "username": "Ім'я користувача",
+          "api_url_setting": "URL API Ariston",
+          "api_user_agent": "User agent API Ariston"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "extra_energy_features": "Об'єкти, пов’язані з додатковою енергетикою",
+          "scan_interval": "Інтервал сканування зон (секунд)",
+          "energy_scan_interval": "Інтервал сканування енергії (хвилини)",
+          "bus_errors_scan_interval": "Інтервал сканування помилок шини (секунд)",
+          "rated_power_w": "Номінальна потужність пристрою (Вт)"
+        },
+        "data_description": {
+          "rated_power_w": "Номінальна електрична потужність у ватах (вказана на табличці пристрою). Використовується для оцінки миттєвого енергоспоживання за станом нагріву. Якщо залишити поле порожнім, датчик миттєвої потужності показуватиме невідоме значення."
+        },
+        "title": "Налаштувати Ariston"
+      }
+    }
+  },
+  "entity": {
+    "climate": {
+      "ariston_thermostat": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "protection": "Захист",
+              "automatic": "Автоматичний",
+              "reduced": "Знижений",
+              "comfort": "Комфорт"
+            }
+          }
+        }
+      }
+    }
+  }
+}

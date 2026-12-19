@@ -13,7 +13,9 @@
       "user": {
         "data": {
           "password": "Password",
-          "username": "Nome Utente"
+          "username": "Nome Utente",
+          "api_url_setting": "URL dell'API Ariston",
+          "api_user_agent": "User agent dell'API Ariston"
         }
       }
     }
@@ -24,7 +26,12 @@
         "data": {
           "extra_energy_features": "Entità Extra relative al controllo energetico",
           "scan_interval": "Intervallo scansione dati zone (in secondi)",
-          "energy_scan_interval": "Intervallo scansione dati energetici (in minuti)"
+          "energy_scan_interval": "Intervallo scansione dati energetici (in minuti)",
+          "bus_errors_scan_interval": "Intervallo scansione errori bus (in secondi)",
+          "rated_power_w": "Potenza nominale del dispositivo (W)"
+        },
+        "data_description": {
+          "rated_power_w": "Potenza elettrica nominale in watt (dall'etichetta del dispositivo). Serve a stimare il consumo istantaneo in base allo stato del riscaldamento. Se il campo è vuoto, il sensore di potenza istantanea riporta un valore sconosciuto."
         },
         "title": "Configura Ariston"
       }
@@ -36,9 +43,9 @@
         "state_attributes": {
           "preset_mode": {
             "state": {
-              "protection": "Protection",
-              "automatic": "Automatic",
-              "reduced": "Reduced",
+              "protection": "Protezione",
+              "automatic": "Automatico",
+              "reduced": "Ridotto",
               "comfort": "Comfort"
             }
           }
