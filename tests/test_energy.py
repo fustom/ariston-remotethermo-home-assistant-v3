@@ -324,6 +324,21 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
         (
             SystemType.VELIS,
             WheType.NuosSplit,
+            15,
+            ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
+            0.1,
+        ),
+        (
+            SystemType.VELIS,
+            WheType.NuosSplit,
+            15,
+            ConsumptionType.DOMESTIC_HOT_WATER_RESISTOR_ELECTRICITY,
+            0.1,
+        ),
+        (SystemType.VELIS, WheType.NuosSplit, 15, DHW, 0.3),
+        (
+            SystemType.VELIS,
+            WheType.NuosSplit,
             5,
             ConsumptionType.DOMESTIC_HOT_WATER_HEATING_PUMP_ELECTRICITY,
             0.3,
