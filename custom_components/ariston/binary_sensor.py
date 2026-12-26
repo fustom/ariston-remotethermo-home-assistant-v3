@@ -99,6 +99,9 @@ async def async_setup_entry(
             # waiting for the next scheduled poll.
             await target_coordinator.async_request_refresh()
             for ariston_binary_sensor in ariston_binary_sensors:
+                # A sensor disabled in the registry was never added to hass.
+                if ariston_binary_sensor.hass is None:
+                    continue
                 key = ariston_binary_sensor.entity_description.key
                 if key in (DeviceProperties.HOLIDAY, NuosSplitProperties.HOLIDAY_UNTIL):
                     ariston_binary_sensor.async_write_ha_state()
