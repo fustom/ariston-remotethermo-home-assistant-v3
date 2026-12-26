@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import timedelta
 import logging
 import math
 from typing import Any
 
-from ariston.const import PlantMode, ZoneMode, BsbZoneMode
+from ariston.const import (
+    BsbZoneMode,
+    PlantMode,
+    PropertyType,
+    ThermostatProperties,
+    ZoneMode,
+)
+from ariston.galevo_device import AristonGalevoDevice
 from homeassistant.components.climate import (
     ClimateEntity,
     ClimateEntityFeature,
@@ -18,6 +26,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.util import dt as dt_util
 
 from .const import ARISTON_CLIMATE_TYPES, DOMAIN, AristonClimateEntityDescription
 from .coordinator import DeviceDataUpdateCoordinator
@@ -26,6 +35,7 @@ from .entity import (
     async_refresh_after_set,
     is_entity_description_available,
 )
+from .time_program import async_set_override
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -52,6 +62,9 @@ BSB_SETPOINT_REDUCED = "reduced"
 
 # Tolerance used when comparing the desired temp against the setpoint.
 BSB_TEMP_COMPARE_TOLERANCE = 0.05
+
+# Same default as the official web client: the clock rounded down to 15 minutes, plus 3 hours.
+OVERRIDE_DURATION = timedelta(hours=3)
 
 
 def _normalize_temp(raw: Any) -> float | None:
@@ -555,6 +568,23 @@ class AristonThermostat(AristonEntity, ClimateEntity):
 
         await async_refresh_after_set(self)
 
+    def _get_zone_item(self, item_id: str) -> dict[str, Any] | None:
+        """Return the cached GALEVO item of this zone."""
+        return next(
+            (
+                item
+                for item in self.device.data.get("items", [])
+                if item.get("id") == item_id
+                and item.get(PropertyType.ZONE) == self.zone
+            ),
+            None,
+        )
+
+    def _show_target(self, temperature: float) -> None:
+        """Show the new target until the next poll."""
+        if (item := self._get_zone_item(ThermostatProperties.ZONE_DESIRED_TEMP)) is not None:
+            item[PropertyType.VALUE] = temperature
+
     async def async_set_temperature(self, **kwargs):
         """Set new target temperature."""
         if ATTR_TEMPERATURE not in kwargs:
@@ -566,6 +596,19 @@ class AristonThermostat(AristonEntity, ClimateEntity):
             temperature,
             self.name,
         )
+
+        if isinstance(self.device, AristonGalevoDevice):
+            override = self._get_zone_item(ThermostatProperties.ZONE_DEROGA)
+            if override is not None and self._is_zone_in_time_program_mode():
+                await async_set_override(
+                    self.device, self.zone, temperature, dt_util.now() + OVERRIDE_DURATION
+                )
+            else:
+                await self.device.async_set_comfort_temp(temperature, self.zone)
+                if self._is_zone_in_manual_mode():
+                    self._show_target(temperature)
+            await async_refresh_after_set(self)
+            return
 
         if self._bsb_automatic_needs_refresh():
             await self.coordinator.async_refresh()

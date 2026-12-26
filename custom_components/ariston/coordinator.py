@@ -13,10 +13,11 @@ from typing import Any, Literal
 
 from ariston.ariston_api import ConnectionException
 from ariston.base_device import AristonBaseDevice
-from ariston.const import DeviceProperties, EvoDeviceProperties
+from ariston.const import DeviceProperties, EvoDeviceProperties, SystemType
 from ariston.lux_device import AristonLuxDevice
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import DOMAIN
@@ -28,6 +29,9 @@ _LOGGER = logging.getLogger(__name__)
 # every delay reported for a block so the retry lands after the block ends,
 # instead of being skipped by the client and pushed back a full interval.
 RATE_LIMIT_MARGIN_SECONDS = 2
+
+# Wait before reading back a write, so several quick changes share one poll.
+REFRESH_AFTER_SET_SECONDS = 20
 
 _WaterHeaterSetting = Literal["temperature", "operation_mode"]
 _WATER_HEATER_WRITE_ATTRIBUTES: dict[_WaterHeaterSetting, tuple[str, str]] = {
@@ -119,11 +123,49 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
         self.device = device
         self.rated_power_w: int | None = None
         self.update_sequence = 0  # Increment before each poll starts.
+        self._write_count = 0
+        self._polled_write_count = 0  # Writes made before the last poll started.
+        self._cancel_refresh_after_set: CALLBACK_TYPE | None = None
+        self._reading_back = False
         self._in_first_refresh = False
         self._water_heater_write_lock = asyncio.Lock()
         self._pending_water_heater_writes: dict[
             _WaterHeaterSetting, _PendingWaterHeaterWrite
         ] = {}
+
+    @callback
+    def async_schedule_refresh_after_set(self) -> None:
+        """Poll in the background shortly after the last write."""
+        self._write_count += 1
+        if self._cancel_refresh_after_set is not None:
+            self._cancel_refresh_after_set()
+        self._cancel_refresh_after_set = async_call_later(
+            self.hass, REFRESH_AFTER_SET_SECONDS, self._async_refresh_after_set
+        )
+
+    async def _async_refresh_after_set(self, _now: Any) -> None:
+        """Read back the values that were written."""
+        self._cancel_refresh_after_set = None
+        if self._reading_back:
+            return  # The running read-back polls once more for this write.
+        self._reading_back = True
+        try:
+            await self.async_refresh()
+            while (
+                self._polled_write_count != self._write_count
+                and self._cancel_refresh_after_set is None
+                and not self._shutdown_requested
+            ):
+                await self.async_refresh()
+        finally:
+            self._reading_back = False
+
+    async def async_shutdown(self) -> None:
+        """Cancel the read-back when the config entry unloads."""
+        if self._cancel_refresh_after_set is not None:
+            self._cancel_refresh_after_set()
+            self._cancel_refresh_after_set = None
+        await super().async_shutdown()
 
     async def async_set_water_heater_value(
         self, setting: _WaterHeaterSetting, value: float | str
@@ -166,6 +208,8 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
         """Report Ariston rate limits and HTTP server errors as failed updates."""
         self.update_sequence += 1
         poll_sequence = self.update_sequence
+        write_count = self._polled_write_count = self._write_count
+        previous_data = getattr(self.device, "data", None)
         try:
             data = await super()._async_update_data()
         except ConnectionException as error:
@@ -174,8 +218,22 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
                 raise self._rate_limit_failure(retry_after) from error
             match error.args:
                 case (int(status),) if 500 <= status < 600:
-                    raise UpdateFailed(f"Ariston cloud returned HTTP {status}") from error
+                    raise UpdateFailed(
+                        f"Ariston cloud returned HTTP {status}",
+                        retry_after=self._setup_retry_delay(),
+                    ) from error
             raise
+        except TimeoutError as error:
+            if (delay := self._setup_retry_delay()) is None:
+                raise
+            raise UpdateFailed("Ariston cloud timed out", retry_after=delay) from error
+
+        if self._write_count != write_count and previous_data:
+            # The poll may have read values from before the write. Writes update
+            # the previous data in place, so keep it until the scheduled poll,
+            # which also verifies any water heater command.
+            self.device.data = previous_data
+            return data
 
         await self._async_verify_water_heater_writes(poll_sequence)
         return data
@@ -262,6 +320,21 @@ class DeviceDataUpdateCoordinator(DataUpdateCoordinator):
             step = 10.0**-decimals if isinstance(decimals, int) and decimals >= 0 else 0
         # Allow for floating point error at the half-step boundary.
         return math.isclose(actual, expected, rel_tol=0, abs_tol=step / 2 + 1e-9)
+
+    def _setup_retry_delay(self) -> float | None:
+        """Wait a full scan interval before a boiler's setup runs again.
+
+        Home Assistant would otherwise retry setup within seconds, and frequent
+        reads keep a struggling GALEVO gateway from recovering. Later polls
+        already wait for the scan interval.
+        """
+        if (
+            self._in_first_refresh
+            and self.update_interval
+            and getattr(self.device, "system_type", None) == SystemType.GALEVO
+        ):
+            return self.update_interval.total_seconds()
+        return None
 
     def _rate_limit_failure(self, retry_after: float) -> UpdateFailed:
         """Report a rate limit and ask Home Assistant to defer the next poll."""

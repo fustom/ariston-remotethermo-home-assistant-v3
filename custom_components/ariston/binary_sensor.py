@@ -7,6 +7,7 @@ import logging
 import voluptuous as vol
 
 from ariston.const import DeviceProperties, NuosSplitProperties
+from ariston.galevo_device import AristonGalevoDevice
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
@@ -97,7 +98,11 @@ async def async_setup_entry(
             # Pull the latest plant data so the holiday end-date sensor and any
             # other consumer of `device.data` reflect the change without
             # waiting for the next scheduled poll.
-            await target_coordinator.async_request_refresh()
+            if isinstance(target_coordinator.device, AristonGalevoDevice):
+                # A full read takes a minute, so it must not hold up the answer.
+                target_coordinator.async_schedule_refresh_after_set()
+            else:
+                await target_coordinator.async_request_refresh()
             for ariston_binary_sensor in ariston_binary_sensors:
                 key = ariston_binary_sensor.entity_description.key
                 if key in (DeviceProperties.HOLIDAY, NuosSplitProperties.HOLIDAY_UNTIL):
