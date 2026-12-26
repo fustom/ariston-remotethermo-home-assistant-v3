@@ -314,6 +314,10 @@ def test_galevo_ignores_a_saved_snapshot_with_an_invalid_bucket_start(start):
     ("system_type", "whe_type", "model", "consumption_type", "expected"),
     [
         (SystemType.VELIS, WheType.Evo2, 4, DHW, 0.1),
+        (SystemType.VELIS, WheType.Lydos, 30, DHW, 0.1),
+        (SystemType.VELIS, WheType.Lydos, 36, DHW, 0.1),
+        (SystemType.VELIS, WheType.Lux, 23, DHW, 0.1),
+        (SystemType.VELIS, WheType.Lux, 27, DHW, 0.1),
         (
             SystemType.VELIS,
             WheType.NuosSplit,
