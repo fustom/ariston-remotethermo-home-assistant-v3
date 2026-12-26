@@ -153,3 +153,38 @@ async def test_create_vacation_calls_setter_on_supported_device():
         await handler(SimpleNamespace(data={"device_id": "dev-ok", "end_date": end}))
     good.device.async_set_holiday.assert_awaited_once_with(end)
     good.async_request_refresh.assert_awaited_once()
+
+
+async def test_create_vacation_skips_a_disabled_holiday_sensor():
+    """A sensor disabled in the registry never gets a hass, so it can't write its state."""
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from ariston.const import DeviceProperties
+
+    from custom_components.ariston import binary_sensor
+
+    description = SimpleNamespace(key=DeviceProperties.HOLIDAY)
+    disabled = SimpleNamespace(
+        hass=None,
+        entity_description=description,
+        async_write_ha_state=Mock(side_effect=RuntimeError("Attribute hass is None")),
+    )
+    enabled = SimpleNamespace(
+        hass=object(), entity_description=description, async_write_ha_state=Mock()
+    )
+    good = SimpleNamespace(
+        device=SimpleNamespace(async_set_holiday=AsyncMock()),
+        async_request_refresh=AsyncMock(),
+    )
+    devices = {
+        "dev-ok": SimpleNamespace(config_entries={"ok"}, name="Nuos", name_by_user=None)
+    }
+
+    def register(*args, registered_entities, **kwargs):
+        registered_entities.extend([disabled, enabled])
+
+    with patch.object(binary_sensor, "register_supported_entities", register):
+        handler, registry, bs = await _vacation_handler(devices, {"ok": good})
+    with patch.object(bs.dr, "async_get", return_value=registry):
+        await handler(SimpleNamespace(data={"device_id": "dev-ok"}))
+    enabled.async_write_ha_state.assert_called_once_with()
