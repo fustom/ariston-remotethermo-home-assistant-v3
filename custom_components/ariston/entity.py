@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from ariston.const import WheType
+from ariston.galevo_device import AristonGalevoDevice
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
@@ -113,8 +114,15 @@ def register_supported_entities(
 
 
 async def async_refresh_after_set(entity: CoordinatorEntity) -> None:
-    """Refresh state after a write call, then publish the latest known state."""
-    await entity.coordinator.async_request_refresh()
+    """Refresh state after a write call, then publish the latest known state.
+
+    A full GALEVO poll can take over a minute, too long for a service call, so
+    show the written value now and confirm it with a later poll.
+    """
+    if isinstance(entity.coordinator.device, AristonGalevoDevice):
+        entity.coordinator.async_schedule_refresh_after_set()
+    else:
+        await entity.coordinator.async_request_refresh()
     entity.async_write_ha_state()
 
 

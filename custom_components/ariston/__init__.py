@@ -8,7 +8,11 @@ import time
 import voluptuous as vol
 
 from ariston import Ariston, DeviceAttribute, SystemType
-from ariston.const import ARISTON_API_URL, ARISTON_USER_AGENT
+from ariston.const import (
+    ARISTON_API_URL,
+    ARISTON_USER_AGENT,
+    ThermostatProperties,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_DEVICE_ID,
@@ -42,6 +46,7 @@ from .coordinator import (
     pad_block_delay,
     rate_limit_retry_after,
 )
+from . import time_program
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,6 +64,13 @@ SERVICE_SET_ITEM_BY_ID = "set_item_by_id"
 ATTR_ITEM_ID = "item_id"
 ATTR_ZONE = "zone"
 ATTR_VALUE = "value"
+
+# Settings that change a thermostat's target, which the boiler works out.
+TARGET_ITEMS = (
+    ThermostatProperties.ZONE_COMFORT_TEMP,
+    ThermostatProperties.ZONE_DEROGA,
+    ThermostatProperties.ZONE_ECONOMY_TEMP,
+)
 
 SET_ITEM_BY_ID_SCHEMA = vol.Schema(
     {
@@ -260,6 +272,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     entry.unique_id
                 ][COORDINATOR]
                 await coordinator.async_set_item_by_id(item_id, value, zone)
+                if item_id in TARGET_ITEMS:
+                    coordinator.async_schedule_refresh_after_set()
 
             hass.services.async_register(
                 DOMAIN,
@@ -267,6 +281,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 async_set_item_by_id_service,
                 schema=SET_ITEM_BY_ID_SCHEMA,
             )
+            time_program.async_register(hass)
     except ConfigEntryAuthFailed:
         raise
     except ConfigEntryNotReady as error:

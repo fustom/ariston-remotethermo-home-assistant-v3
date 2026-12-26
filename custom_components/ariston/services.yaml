@@ -63,3 +63,39 @@ set_item_by_id:
       example: "1"
       selector:
         text:
+set_override:
+  name: Set override
+  description: >-
+    Keep a temperature until a given time in a zone that follows its weekly
+    program, which then resumes.
+  fields:
+    device_id:
+      name: Device
+      description: Ariston device to change.
+      required: true
+      selector:
+        device:
+          integration: ariston
+    zone:
+      name: Thermostat zone
+      description: Number of the zone.
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 6
+    temperature:
+      name: Temperature
+      description: Target until the end time.
+      required: true
+      selector:
+        number:
+          min: 5
+          max: 30
+          step: 0.5
+    until:
+      name: Until
+      description: Local time when the program resumes, rounded down to 15 minutes.
+      required: true
+      selector:
+        datetime:
