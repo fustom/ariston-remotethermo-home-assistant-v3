@@ -6,6 +6,7 @@ import logging
 
 from ariston.const import SystemType
 from homeassistant.components.water_heater import (
+    STATE_OFF,
     WaterHeaterEntity,
     WaterHeaterEntityFeature,
 )
@@ -140,6 +141,11 @@ class AristonWaterHeater(AristonEntity, WaterHeaterEntity):
     @property
     def current_operation(self):
         """Return current operation."""
+        if (
+            self.supported_features & WaterHeaterEntityFeature.ON_OFF
+            and self.device.water_heater_power_value is False
+        ):
+            return STATE_OFF
         return self.device.water_heater_current_mode_text
 
     async def async_set_temperature(self, **kwargs):

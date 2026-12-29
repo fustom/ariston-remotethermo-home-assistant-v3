@@ -465,6 +465,11 @@ def test_water_heater_properties_and_supported_features(coordinator, ariston_dev
     ariston_device.water_heater_mode_operation_texts = ["eco", "boost"]
     ariston_device.water_heater_current_mode_text = "eco"
     assert entity.operation_list == ["eco", "boost"]
+    ariston_device.water_heater_power_value = False
+    assert entity.current_operation == "off"
+    ariston_device.water_heater_power_value = True
+    assert entity.current_operation == "eco"
+    ariston_device.water_heater_power_value = None
     assert entity.current_operation == "eco"
 
 
